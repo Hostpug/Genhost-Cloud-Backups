@@ -203,6 +203,23 @@ check('weekly same day passed -> next week', $fmt(Schedule::next(['frequency' =>
 check('monthly next month', $fmt(Schedule::next(['frequency' => 'monthly', 'hour' => 4, 'minute' => 10, 'weekday' => 0, 'monthday' => 5], $base)) === '2027-01-05 04:10 Tue');
 check('monthly this month', $fmt(Schedule::next(['frequency' => 'monthly', 'hour' => 4, 'minute' => 10, 'weekday' => 0, 'monthday' => 28], $base)) === '2026-12-28 04:10 Mon');
 
+// --- FTP/SFTP folder paths (relative to login folder vs absolute)
+$ftpUrl = function (string $proto, string $dir, bool $abs): array {
+    $f = new \GenHost\CloudBackup\Dest\Ftp(['protocol' => $proto, 'host' => 'backup.example.com', 'port' => 22, 'dir' => $dir, 'dir_abs' => $abs, 'known_hosts' => 'x'], 'u', 'p');
+    $u = new ReflectionMethod($f, 'dirUrl');
+    $r = new ReflectionMethod($f, 'relPath');
+    $u->setAccessible(true);
+    $r->setAccessible(true);
+    return [$u->invoke($f), $r->invoke($f, 'a.tar.gz')];
+};
+check('ftps relative folder', $ftpUrl('ftps', 'backups/site', false) === ['ftp://backup.example.com:22/backups/site/', 'backups/site/a.tar.gz']);
+check('ftps absolute folder', $ftpUrl('ftps', 'home/backups', true) === ['ftp://backup.example.com:22/%2Fhome/backups/', '/home/backups/a.tar.gz']);
+if (\GenHost\CloudBackup\Dest\Ftp::sftpAvailable()) {
+    check('sftp relative folder', $ftpUrl('sftp', 'bk', false) === ['sftp://backup.example.com:22/~/bk/', 'bk/a.tar.gz']);
+    check('sftp absolute folder', $ftpUrl('sftp', 'home/hostpug-test', true) === ['sftp://backup.example.com:22/home/hostpug-test/', '/home/hostpug-test/a.tar.gz']);
+}
+check('ftps no folder', $ftpUrl('ftps', '', true)[0] === 'ftp://backup.example.com:22/');
+
 // --- Log redaction
 Log::addSecret('SuperSecretValue123');
 check('log redacts registered secrets', strpos(Log::redact('x SuperSecretValue123 y'), 'SuperSecret') === false);

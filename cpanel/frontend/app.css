@@ -1,5 +1,7 @@
 /* GenHost Cloud Backups: everything is scoped under .gcb / .gcb-* so cPanel's own styles are untouched. */
-.gcb { --gcb-blue: #1a5fd0; --gcb-border: #dfe3ea; --gcb-muted: #5f6b7a; --gcb-bg: #f7f9fc; font-size: 14px; color: #1f2933; max-width: 1100px; }
+/* The colour variables must also cover the dialogs and toasts, which are attached to <body>, outside .gcb. */
+.gcb, .gcb-overlay, .gcb-toast { --gcb-blue: #1a5fd0; --gcb-border: #dfe3ea; --gcb-muted: #5f6b7a; --gcb-bg: #f7f9fc; }
+.gcb { font-size: 14px; color: #1f2933; max-width: 1100px; }
 .gcb p { margin: 0 0 8px; }
 .gcb-muted { color: var(--gcb-muted); }
 .gcb-intro { margin-bottom: 16px; }

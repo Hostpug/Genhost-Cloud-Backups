@@ -211,7 +211,7 @@
     function destDetails(d) {
         var s = d.settings || {};
         if (d.type === 's3') { return (s.endpoint || 'Amazon S3 (' + s.region + ')') + ' \u00b7 bucket ' + s.bucket + (s.prefix ? '/' + s.prefix : '') + ' \u00b7 key ' + (d.access_key_hint || ''); }
-        if (d.type === 'ftp') { return (PROTO_NAMES[s.protocol] || s.protocol).split(' (')[0] + ' \u00b7 ' + s.username + '@' + s.host + ':' + s.port + (s.dir ? '/' + s.dir : ''); }
+        if (d.type === 'ftp') { return (PROTO_NAMES[s.protocol] || s.protocol).split(' (')[0] + ' \u00b7 ' + s.username + '@' + s.host + ':' + s.port + (s.dir ? (s.dir.charAt(0) === '/' ? '' : '/~/') + s.dir : ''); }
         return (d.account ? d.account + ' \u00b7 ' : '') + 'folder "' + (s.folder || '') + '"';
     }
 
@@ -363,7 +363,7 @@
             el('div', { class: 'gcb-grid' },
                 field('User name', input('username', s.username, { maxlength: 128 })),
                 field('Password', input('password', '', { type: 'password', maxlength: 256, autocomplete: 'new-password', placeholder: d ? 'Saved; leave empty to keep' : '' }))),
-            field('Folder (optional)', input('dir', s.dir, { maxlength: 255, placeholder: 'backups' }), 'Relative to the folder you land in after logging in. Created if missing.'),
+            field('Folder (optional)', input('dir', s.dir, { maxlength: 255, placeholder: 'backups' }), 'Start with / for a full path (e.g. /home/backups). Without /, it is inside the folder you land in after logging in. Created if missing.'),
             tlsRow, rescan,
             el('p', { class: 'gcb-muted', text: 'For SFTP, the server\u2019s key is recorded when you save, and later connections must show the same key.' }),
             el('div', { class: 'gcb-form-actions' }, btn));

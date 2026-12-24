@@ -115,7 +115,7 @@ final class Api
                 case 'ftp':
                     $v['settings'] = [
                         'protocol' => $s['protocol'] ?? '', 'host' => $s['host'] ?? '', 'port' => $s['port'] ?? 21,
-                        'dir' => $s['dir'] ?? '', 'verify_tls' => !empty($s['verify_tls']),
+                        'dir' => (!empty($s['dir_abs']) && ($s['dir'] ?? '') !== '' ? '/' : '') . ($s['dir'] ?? ''), 'verify_tls' => !empty($s['verify_tls']),
                         'username' => Factory::secret($user, $d, 'username'),
                     ];
                     $v['fingerprints'] = $s['fingerprints'] ?? [];
@@ -204,6 +204,7 @@ final class Api
                 'host' => Validate::host($in['host'] ?? ''),
                 'port' => Validate::port($in['port'] ?? null, Ftp::DEFAULT_PORTS[$protocol]),
                 'dir' => Validate::remotePath($in['dir'] ?? ''),
+                'dir_abs' => is_string($in['dir'] ?? null) && strncmp(trim($in['dir']), '/', 1) === 0,
                 'verify_tls' => Validate::bool($in['verify_tls'] ?? true),
             ];
             if ($protocol === 'sftp') {

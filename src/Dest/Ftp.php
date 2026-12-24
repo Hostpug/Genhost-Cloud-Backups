@@ -30,6 +30,7 @@ final class Ftp implements Destination
     private int $port;
     private string $user;
     private string $dir;
+    private bool $dirAbs;
     private bool $verifyTls;
     private string $knownHosts;
     private ?string $ip;
@@ -43,6 +44,7 @@ final class Ftp implements Destination
         $this->port = (int) $s['port'];
         $this->user = $username;
         $this->dir = (string) ($s['dir'] ?? '');
+        $this->dirAbs = !empty($s['dir_abs']) && $this->dir !== '';
         $this->verifyTls = (bool) ($s['verify_tls'] ?? true);
         $this->knownHosts = (string) ($s['known_hosts'] ?? '');
         if (!in_array($this->protocol, self::protocols(), true)) {
@@ -86,13 +88,19 @@ final class Ftp implements Destination
     {
         $scheme = $this->protocol === 'sftp' ? 'sftp' : ($this->protocol === 'ftps_implicit' ? 'ftps' : 'ftp');
         $path = $this->dir === '' ? '' : implode('/', array_map('rawurlencode', explode('/', $this->dir))) . '/';
-        // FTP paths are relative to the login folder; for SFTP "/~/" means the same.
-        return $scheme . '://' . $this->urlHost() . ':' . $this->port . ($this->protocol === 'sftp' ? '/~/' : '/') . $path;
+        // Relative folders start at the login folder (SFTP "/~/", FTP plain path).
+        // Absolute folders start at the server root (SFTP "/", FTP "/%2F" = CWD /).
+        if ($this->dirAbs) {
+            $base = $this->protocol === 'sftp' ? '/' : '/%2F';
+        } else {
+            $base = $this->protocol === 'sftp' ? '/~/' : '/';
+        }
+        return $scheme . '://' . $this->urlHost() . ':' . $this->port . $base . $path;
     }
 
     private function relPath(string $name): string
     {
-        return ($this->dir === '' ? '' : $this->dir . '/') . $name;
+        return ($this->dirAbs ? '/' : '') . ($this->dir === '' ? '' : $this->dir . '/') . $name;
     }
 
     /** @return array{ok:bool,body:string,error:string,uploaded:float} */
