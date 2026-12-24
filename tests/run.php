@@ -54,7 +54,8 @@ $env = [
     'FAKE_DATA' => "$T/fake",
     'FAKE_MAIL' => "$T/mail.txt",
     'FAKE_FAIL_ONCE' => '1',
-    'GCB_TEST_CHUNK' => '4194304', // php -S on Windows cannot take bodies over ~16 MB
+    'GCB_TEST_CHUNK' => '1048576', // php -S on Windows stalls on large request bodies (even 4 MB at times)
+    'GCB_TEST_TIMEOUT' => '15', // a stuck local request fails in 15 s instead of 3 min
     'GCB_RELAY_CONFIG' => "$T/relay-config.php",
 ];
 foreach ($env as $k => $v) {
@@ -111,7 +112,8 @@ function startServer(string $docroot, int $port, ?string $router)
         $cmd[] = $router;
     }
     $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
-    $p = proc_open($cmd, [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes);
+    global $T;
+    $p = proc_open($cmd, [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', "$T/server-$port.log", 'a']], $pipes);
     for ($i = 0; $i < 50; $i++) {
         $s = @fsockopen('127.0.0.1', $port, $en, $es, 0.2);
         if ($s) {
@@ -264,20 +266,26 @@ try {
     check('alice\'s encrypted keys copied into bob\'s file do not decrypt', throws(fn () => Factory::build('bob', $bobDoc['destinations'][$s3id])));
     unlink("$T/data/users/bob.json");
 
-    // --- job + run (multipart: 10 MB in 4 MB parts -> 3 parts)
+    // --- job + run (multipart: 3 MB in 1 MB parts -> 3 parts)
     $job = api('alice', 'job_save', ['label' => 'Nightly', 'destination_id' => $s3id, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '2', 'retention' => '2', 'enabled' => true, 'notify' => 'always'])['job'];
     check('job saved with schedule text', strpos($job['schedule_text'], 'Every day at 02:') === 0, $job['schedule_text']);
     check('job delete of used destination refused', throws(fn () => api('alice', 'dest_delete', ['id' => $s3id]), 'used by'));
     file_put_contents("$T/fake/s3/" . rawurlencode('site/my-own-file.tar.gz'), 'customer file');
-    putenv('FAKE_PKG_SIZE=' . (10 * 1048576));
+    // The customer's own cPanel Backup Wizard file, same naming style: must never be deleted.
+    file_put_contents("$T/fake/s3/" . rawurlencode('site/backup-1.1.2026_00-00-00_alice.tar.gz'), 'customer backup');
+    // A 1.0.0-style name from this same job: old, so retention should remove it.
+    file_put_contents("$T/fake/s3/" . rawurlencode('site/genhost_alice_' . $job['id'] . '_full_20250101-000000.tar.gz'), 'old');
+    $ours = static fn (array $objs) => array_values(array_filter($objs, static fn ($o) => preg_match('/^site\/backup-\d{1,2}\.\d{1,2}\.\d{4}_\d{2}-\d{2}-\d{2}_alice\.tar\.gz$/D', $o) && $o !== 'site/backup-1.1.2026_00-00-00_alice.tar.gz'));
+    putenv('FAKE_PKG_SIZE=' . (3 * 1048576));
     Runner::run('alice', $job['id'], true);
     $doc = Store::read('alice');
     check('S3 multipart run succeeded', ($doc['jobs'][$job['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$job['id']]['last_message'] ?? ''));
     $ev = fakeState()['events'] ?? [];
     check('used 3 parts', in_array('s3:part3', $ev, true) && !in_array('s3:part4', $ev, true));
     $objs = array_map('rawurldecode', array_map('basename', glob("$T/fake/s3/*")));
-    $mine = preg_grep('/^site\/genhost_alice_/', $objs);
-    check('uploaded file has full size', $mine && filesize("$T/fake/s3/" . rawurlencode(reset($mine))) === 10 * 1048576);
+    $mine = $ours($objs);
+    check('full backup uses the cPanel/restorepkg name (backup-M.D.YYYY_HH-MM-SS_user.tar.gz)', count($mine) === 1, json_encode(array_values($objs)));
+    check('uploaded file has full size', $mine && filesize("$T/fake/s3/" . rawurlencode(reset($mine))) === 3 * 1048576);
     check('staging folder cleaned up', count(glob("$T/staging/*")) === 0);
     check('e-mail sent to contact address', strpos((string) @file_get_contents("$T/mail.txt"), 'To: alice@example.com') !== false);
     putenv('FAKE_PKG_SIZE=1048576');
@@ -286,8 +294,12 @@ try {
     sleep(1);
     Runner::run('alice', $job['id'], false);
     $objs = array_map('rawurldecode', array_map('basename', glob("$T/fake/s3/*")));
-    check('retention keeps 2 backups', count(preg_grep('/^site\/genhost_alice_/', $objs)) === 2, json_encode(array_values($objs)));
+    check('retention keeps 2 backups', count($ours($objs)) === 2, json_encode(array_values($objs)));
     check('customer\'s own file is never deleted', in_array('site/my-own-file.tar.gz', $objs, true));
+    check('customer\'s own cPanel backup with the same naming is never deleted', in_array('site/backup-1.1.2026_00-00-00_alice.tar.gz', $objs, true));
+    check('old 1.0.0-style backup of this job was cleaned up', !preg_grep('/genhost_alice_/', $objs));
+    api('alice', 'job_save', ['id' => $job['id'], 'label' => 'Nightly', 'destination_id' => $s3id, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '2', 'retention' => '2', 'notify' => 'always']);
+    check('editing a job keeps its list of uploaded files', count(Store::read('alice')['jobs'][$job['id']]['uploads'] ?? []) === 2);
     check('history recorded', count(Store::read('alice')['history']) === 3);
 
     // --- databases backup
@@ -367,14 +379,14 @@ try {
     check('refresh token stored encrypted', strpos($file, 'rt-1') === false);
 
     $gjob = api('alice', 'job_save', ['label' => 'To Drive', 'destination_id' => $gid, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '4', 'retention' => '1', 'notify' => 'never'])['job'];
-    putenv('FAKE_PKG_SIZE=' . (10 * 1048576));
+    putenv('FAKE_PKG_SIZE=' . (3 * 1048576));
     Runner::run('alice', $gjob['id'], true);
     $doc = Store::read('alice');
     check('Google Drive resumable upload succeeded (after a simulated 503)', ($doc['jobs'][$gjob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$gjob['id']]['last_message'] ?? ''));
     $fs = fakeState();
     check('the simulated failure really happened', in_array('g:fail', $fs['events'], true));
     $sizes = array_column($fs['files'], 'size');
-    check('Drive file has full size', in_array(10 * 1048576, $sizes, true));
+    check('Drive file has full size', in_array(3 * 1048576, $sizes, true));
     check('rotated refresh token saved', Factory::secret('alice', Store::read('alice')['destinations'][$gid], 'refresh_token') === 'rt-2');
     putenv('FAKE_PKG_SIZE=1048576');
     sleep(1);
@@ -394,11 +406,11 @@ try {
     $oid = $done['destination']['id'];
     check('new sign-in allowed while under the destination limit', !throws(fn () => api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'x', 'folder' => 'y'])));
     $ojob = api('alice', 'job_save', ['label' => 'To OneDrive', 'destination_id' => $oid, 'backup_type' => 'full', 'frequency' => 'monthly', 'monthday' => '15', 'hour' => '5', 'retention' => '1', 'notify' => 'never'])['job'];
-    putenv('FAKE_PKG_SIZE=' . (9 * 1048576));
+    putenv('FAKE_PKG_SIZE=' . (3 * 1048576));
     Runner::run('alice', $ojob['id'], true);
     $doc = Store::read('alice');
     check('OneDrive chunked upload succeeded (no token sent to upload URL)', ($doc['jobs'][$ojob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$ojob['id']]['last_message'] ?? ''));
-    check('OneDrive file has full size', in_array(9 * 1048576, array_column(fakeState()['files'], 'size'), true));
+    check('OneDrive file has full size', in_array(3 * 1048576, array_column(fakeState()['files'], 'size'), true));
 
     // denied sign-in
     $start = api('alice', 'oauth_start', ['provider' => 'onedrive', 'reconnect' => $oid]);

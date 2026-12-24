@@ -412,6 +412,7 @@ final class Api
                 'next_run' => $enabled ? Schedule::next($schedule, time()) : null,
                 'created' => $old['created'] ?? time(), 'updated' => time(),
                 'state' => $old['state'] ?? null, 'queued_at' => $old['queued_at'] ?? null,
+                'uploads' => is_array($old['uploads'] ?? null) ? $old['uploads'] : [],
                 'last_run' => $old['last_run'] ?? null, 'last_status' => $old['last_status'] ?? null, 'last_message' => $old['last_message'] ?? null,
             ];
             return $doc['jobs'][$id];

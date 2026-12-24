@@ -21,12 +21,27 @@ final class Runner
         return !$free;
     }
 
-    public static function remoteName(string $user, string $jobId, string $type, int $time, string $ext): string
+    private const UPLOADS_MAX = 500;
+
+    /**
+     * Remote file names.
+     * - full: cPanel's own Backup Wizard name, backup-M.D.YYYY_HH-MM-SS_USER.tar.gz, which
+     *   /scripts/restorepkg and WHM > Restore a Full Backup/cpmove File recognise directly.
+     * - homedir / databases: descriptive names (these are not restorepkg archives).
+     */
+    public static function remoteName(string $user, string $type, int $time, string $ext): string
     {
-        return sprintf('genhost_%s_%s_%s_%s.%s', $user, $jobId, $type, date('Ymd-His', $time), $ext);
+        switch ($type) {
+            case 'full':
+                return 'backup-' . date('n.j.Y_H-i-s', $time) . '_' . $user . '.' . $ext;
+            case 'homedir':
+                return 'homedir-' . $user . '-' . date('Y-m-d_H-i-s', $time) . '.' . $ext;
+            default:
+                return 'mysql-' . $user . '-' . date('Y-m-d_H-i-s', $time) . '.' . $ext;
+        }
     }
 
-    /** Only files this job created match: a customer's own files in the same folder are never touched. */
+    /** Names used by version 1.0.0 (job id inside the name); still cleaned up by retention. */
     public static function ownPattern(string $user, string $jobId): string
     {
         return '/^genhost_' . preg_quote($user, '/') . '_' . preg_quote($jobId, '/') . '_[a-z]+_(\d{8}-\d{6})\.tar(\.gz)?$/D';
@@ -106,12 +121,33 @@ final class Runner
 
             $archive = Backup::create($user, (string) $job['backup_type'], $work);
             $size = (int) filesize($archive['path']);
-            $name = self::remoteName($user, $jobId, (string) $job['backup_type'], $start, $archive['ext']);
+            $name = self::remoteName($user, (string) $job['backup_type'], $start, $archive['ext']);
             $dest->upload($archive['path'], $name);
             Fs::rmTree($work);
             $work = null;
 
-            [$deleted, $pruneError] = self::prune($dest, $user, $jobId, (int) $job['retention']);
+            // Remember every file this job uploaded: retention only ever deletes files on this list,
+            // so a customer's own backup-*.tar.gz files in the same folder are never touched.
+            $uploads = Store::update($user, static function (array &$doc) use ($jobId, $name, $start, $destRec): array {
+                if (!isset($doc['jobs'][$jobId])) {
+                    return [];
+                }
+                $list = is_array($doc['jobs'][$jobId]['uploads'] ?? null) ? $doc['jobs'][$jobId]['uploads'] : [];
+                $list = array_values(array_filter($list, static fn ($u) => is_array($u) && ($u['name'] ?? '') !== $name));
+                $list[] = ['name' => $name, 't' => $start, 'dest' => (string) $destRec['id']];
+                $doc['jobs'][$jobId]['uploads'] = array_slice($list, -self::UPLOADS_MAX);
+                return $doc['jobs'][$jobId]['uploads'];
+            });
+
+            [$deleted, $pruneError, $deletedNames] = self::prune($dest, $user, $jobId, (int) $job['retention'], $uploads, (string) $destRec['id']);
+            if ($deletedNames) {
+                Store::update($user, static function (array &$doc) use ($jobId, $deletedNames, $destRec): void {
+                    if (isset($doc['jobs'][$jobId]['uploads'])) {
+                        $doc['jobs'][$jobId]['uploads'] = array_values(array_filter($doc['jobs'][$jobId]['uploads'],
+                            static fn ($u) => !(($u['dest'] ?? '') === (string) $destRec['id'] && in_array($u['name'] ?? '', $deletedNames, true))));
+                    }
+                });
+            }
             $status = 'success';
             $message = "Uploaded $name (" . self::human($size) . ')';
             if ($deleted > 0) {
@@ -158,26 +194,40 @@ final class Runner
         }
     }
 
-    /** @return array{0:int,1:string} deleted count, error text */
-    public static function prune(Destination $dest, string $user, string $jobId, int $keep): array
+    /**
+     * Keep the newest $keep backups of this job in this destination and delete the rest.
+     * Only files this job uploaded (its list) or 1.0.0-style names with its job id are candidates.
+     * @param list<array{name:string,t:int,dest?:string}> $uploads
+     * @return array{0:int,1:string,2:list<string>} deleted count, error text, deleted names
+     */
+    public static function prune(Destination $dest, string $user, string $jobId, int $keep, array $uploads = [], string $destId = ''): array
     {
+        $known = [];
+        foreach ($uploads as $u) {
+            if (is_array($u) && is_string($u['name'] ?? null) && ($destId === '' || ($u['dest'] ?? '') === $destId)) {
+                $known[$u['name']] = (int) ($u['t'] ?? 0);
+            }
+        }
+        $deletedNames = [];
         try {
             $re = self::ownPattern($user, $jobId);
             $mine = [];
             foreach ($dest->listFiles() as $f) {
-                if (preg_match($re, $f['name'], $m)) {
-                    $mine[] = ['id' => $f['id'], 'ts' => $m[1]];
+                if (isset($known[$f['name']])) {
+                    $mine[] = ['id' => $f['id'], 'name' => $f['name'], 't' => $known[$f['name']]];
+                } elseif (preg_match($re, $f['name'], $m)) {
+                    $dt = \DateTime::createFromFormat('Ymd-His', $m[1]);
+                    $mine[] = ['id' => $f['id'], 'name' => $f['name'], 't' => $dt ? $dt->getTimestamp() : 0];
                 }
             }
-            usort($mine, static fn ($a, $b) => strcmp($b['ts'], $a['ts']));
-            $deleted = 0;
+            usort($mine, static fn ($a, $b) => $b['t'] <=> $a['t']);
             foreach (array_slice($mine, max(1, $keep)) as $old) {
                 $dest->delete($old['id']);
-                $deleted++;
+                $deletedNames[] = $old['name'];
             }
-            return [$deleted, ''];
+            return [count($deletedNames), '', $deletedNames];
         } catch (UserError $e) {
-            return [0, $e->getMessage()];
+            return [count($deletedNames), $e->getMessage(), $deletedNames];
         }
     }
 

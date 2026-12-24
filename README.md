@@ -113,7 +113,16 @@ Other settings (defaults in `src/Config.php`): `brand`, `allow_plain_ftp` (false
 `staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`.
 
 ## Restoring
-- **Full account** (`...full....tar.gz`, cpmove format): WHM → Transfers → Restore a Full Backup/cpmove File.
+Uploaded file names:
+- Full account: `backup-M.D.YYYY_HH-MM-SS_USER.tar.gz` (the same name cPanel's own backups use)
+- Home folder: `homedir-USER-YYYY-MM-DD_HH-MM-SS.tar.gz`
+- Databases: `mysql-USER-YYYY-MM-DD_HH-MM-SS.tar.gz`
+
+Retention deletes only the files this job uploaded (they are recorded per job), so backups the customer put in the same folder by hand are never deleted.
+
+- **Full account** (made by `pkgacct`): copy the file to the server (e.g. `/home`) and run
+  `/scripts/restorepkg /home/backup-12.25.2026_00-09-01_USER.tar.gz`,
+  or use WHM → Transfers → Restore a Full Backup/cpmove File.
 - **Home folder**: extract the archive into the home directory (or let the customer upload and extract it in File Manager).
 - **Databases**: the archive holds one `.sql` file per database; import with phpMyAdmin or `mysql`.
 

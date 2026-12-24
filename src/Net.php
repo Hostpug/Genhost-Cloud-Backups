@@ -46,6 +46,11 @@ final class Net
             CURLOPT_USERAGENT => 'GenHost-CloudBackup/' . VERSION,
             CURLOPT_TCP_KEEPALIVE => 1,
         ];
+        $tt = (int) getenv('GCB_TEST_TIMEOUT');
+        if (self::testMode() && $tt > 0) {
+            // test suite only: fail fast when the local test server stalls, so retries kick in
+            $o = [CURLOPT_TIMEOUT => $tt, CURLOPT_LOW_SPEED_TIME => $tt] + $o;
+        }
         $ca = self::caBundle();
         if ($ca !== null) {
             $o[CURLOPT_CAINFO] = $ca;
