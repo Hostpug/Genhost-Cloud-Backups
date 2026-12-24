@@ -1,0 +1,3 @@
+# The server runs these files directly: Windows line endings would break them.
+* text=auto eol=lf
+*.png binary

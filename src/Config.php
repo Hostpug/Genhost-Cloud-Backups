@@ -1,0 +1,96 @@
+<?php
+declare(strict_types=1);
+
+namespace GenHost\CloudBackup;
+
+/** Server settings from /etc/genhost-cloudbackup/config.json (root, 0600: it holds the OAuth client secrets). */
+final class Config
+{
+    private static ?array $data = null;
+
+    public static function defaults(): array
+    {
+        return [
+            'brand' => 'GenHost',
+            'relay_url' => '',
+            'relay_secret' => '',
+            'google_client_id' => '',
+            'google_client_secret' => '',
+            'microsoft_client_id' => '',
+            'microsoft_client_secret' => '',
+            'allow_plain_ftp' => false,
+            'max_destinations' => 5,
+            'max_jobs' => 5,
+            'max_retention' => 30,
+            'max_parallel' => 1,
+            'manual_runs_per_day' => 3,
+            'staging_dir' => '/home/.genhost-cloudbackup',
+            'min_free_bytes' => 2147483648,
+            'notify_from' => '',
+        ];
+    }
+
+    public static function all(): array
+    {
+        if (self::$data !== null) {
+            return self::$data;
+        }
+        $data = self::defaults();
+        $file = Paths::configFile();
+        $raw = Fs::read($file);
+        if ($raw !== null) {
+            if (Sys::isRoot()) {
+                $st = stat($file);
+                if ($st['uid'] !== 0 || ($st['mode'] & 0077) !== 0) {
+                    throw new \RuntimeException("$file must be owned by root with mode 0600.");
+                }
+            }
+            $json = json_decode($raw, true);
+            if (!is_array($json)) {
+                throw new \RuntimeException("$file is not valid JSON.");
+            }
+            foreach ($json as $k => $v) {
+                if (array_key_exists($k, $data) && gettype($v) === gettype($data[$k])) {
+                    $data[$k] = $v;
+                }
+            }
+        }
+        return self::$data = $data;
+    }
+
+    public static function reset(): void
+    {
+        self::$data = null;
+    }
+
+    public static function str(string $key): string
+    {
+        return (string) (self::all()[$key] ?? '');
+    }
+
+    public static function int(string $key): int
+    {
+        return (int) (self::all()[$key] ?? 0);
+    }
+
+    public static function bool(string $key): bool
+    {
+        return (bool) (self::all()[$key] ?? false);
+    }
+
+    public static function relayReady(): bool
+    {
+        $url = self::str('relay_url');
+        $ok = strncmp($url, 'https://', 8) === 0 || (Net::testMode() && strncmp($url, 'http://', 7) === 0);
+        return $ok && strlen(self::str('relay_secret')) >= 32;
+    }
+
+    public static function stagingDir(): string
+    {
+        $dir = rtrim(self::str('staging_dir'), '/');
+        if (!preg_match('#^/[A-Za-z0-9._/-]+$#D', $dir) && !Net::testMode()) {
+            throw new \RuntimeException('staging_dir in config.json is not a valid absolute path.');
+        }
+        return $dir;
+    }
+}

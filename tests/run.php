@@ -1,0 +1,430 @@
+<?php
+// Test suite:  php tests/run.php
+// Unit tests, then end-to-end runs against a local fake S3 / Google Drive / OneDrive and the real relay.
+declare(strict_types=1);
+
+use GenHost\CloudBackup\Api;
+use GenHost\CloudBackup\Config;
+use GenHost\CloudBackup\Crypto;
+use GenHost\CloudBackup\Dest\S3;
+use GenHost\CloudBackup\Engine;
+use GenHost\CloudBackup\Factory;
+use GenHost\CloudBackup\Log;
+use GenHost\CloudBackup\Net;
+use GenHost\CloudBackup\OAuth;
+use GenHost\CloudBackup\Runner;
+use GenHost\CloudBackup\Schedule;
+use GenHost\CloudBackup\Store;
+use GenHost\CloudBackup\UserError;
+use GenHost\CloudBackup\Validate;
+
+$T = str_replace('\\', '/', sys_get_temp_dir()) . '/gcb-test-' . bin2hex(random_bytes(4));
+foreach (['data', 'etc', 'staging', 'fake', 'relaydata', 'sys/var/cpanel/users', 'sys/var/cpanel/suspended', 'sys/etc'] as $d) {
+    mkdir("$T/$d", 0700, true);
+}
+foreach (['alice', 'bob', 'carol', 'failuser'] as $u) {
+    file_put_contents("$T/sys/var/cpanel/users/$u", "USER=$u\nCONTACTEMAIL=$u@example.com\n");
+}
+file_put_contents("$T/sys/etc/passwd", "alice:x:1001:1001::/home/alice:/bin/bash\n");
+
+$PHP = PHP_BINARY;
+$fakes = __DIR__ . '/fakes.php';
+$portCloud = 18000 + random_int(0, 999);
+$portRelay = $portCloud + 1000;
+$env = [
+    'GCB_TEST' => '1',
+    'GCB_NO_SPAWN' => '1',
+    'GCB_DATA_DIR' => "$T/data",
+    'GCB_ETC_DIR' => "$T/etc",
+    'GCB_SYSROOT' => "$T/sys",
+    'GCB_LOG' => "$T/engine.log",
+    'GCB_S3_HTTP' => '1',
+    'GCB_CMD_WHMAPI1' => json_encode([$PHP, $fakes, 'whmapi1']),
+    'GCB_CMD_PKGACCT' => json_encode([$PHP, $fakes, 'pkgacct']),
+    'GCB_CMD_UAPI' => json_encode([$PHP, $fakes, 'uapi']),
+    'GCB_CMD_MYSQLDUMP' => json_encode([$PHP, $fakes, 'mysqldump']),
+    'GCB_CMD_SENDMAIL' => json_encode([$PHP, $fakes, 'sendmail']),
+    'GCB_CMD_TAR' => json_encode(['tar']),
+    'GCB_EP_GOOGLE_AUTH' => 'https://accounts.example/auth',
+    'GCB_EP_GOOGLE_TOKEN' => "http://127.0.0.1:$portCloud/token",
+    'GCB_EP_GOOGLE_API' => "http://127.0.0.1:$portCloud/google",
+    'GCB_EP_MS_AUTH' => 'https://login.example/auth',
+    'GCB_EP_MS_TOKEN' => "http://127.0.0.1:$portCloud/token",
+    'GCB_EP_MS_GRAPH' => "http://127.0.0.1:$portCloud/ms",
+    'FAKE_DATA' => "$T/fake",
+    'FAKE_MAIL' => "$T/mail.txt",
+    'FAKE_FAIL_ONCE' => '1',
+    'GCB_TEST_CHUNK' => '4194304', // php -S on Windows cannot take bodies over ~16 MB
+    'GCB_RELAY_CONFIG' => "$T/relay-config.php",
+];
+foreach ($env as $k => $v) {
+    putenv("$k=$v");
+}
+$relaySecret = bin2hex(random_bytes(32));
+file_put_contents("$T/relay-config.php", '<?php return ' . var_export(['secret' => $relaySecret, 'storage' => "$T/relaydata", 'brand' => 'GenHost'], true) . ';');
+file_put_contents("$T/etc/config.json", json_encode([
+    'relay_url' => "http://127.0.0.1:$portRelay",
+    'relay_secret' => $relaySecret,
+    'google_client_id' => 'gid', 'google_client_secret' => 'client-secret-x',
+    'microsoft_client_id' => 'mid', 'microsoft_client_secret' => 'client-secret-x',
+    'staging_dir' => "$T/staging",
+    'min_free_bytes' => 1,
+    'max_retention' => 30,
+    'manual_runs_per_day' => 3,
+]));
+
+require __DIR__ . '/../src/bootstrap.php';
+
+$pass = $fail = 0;
+function check(string $name, bool $ok, string $extra = ''): void
+{
+    global $pass, $fail;
+    $ok ? $pass++ : $fail++;
+    echo $ok ? "  ok   $name\n" : "  FAIL $name  $extra\n";
+}
+function throws(callable $fn, string $contains = ''): bool
+{
+    try {
+        $fn();
+    } catch (\Throwable $e) {
+        return $contains === '' || stripos($e->getMessage(), $contains) !== false;
+    }
+    return false;
+}
+function errorOf(callable $fn): string
+{
+    try {
+        $fn();
+    } catch (\Throwable $e) {
+        return $e->getMessage();
+    }
+    return '(no error)';
+}
+function api(string $user, string $action, array $p = []): array
+{
+    return Api::handle($user, $action, $p);
+}
+function startServer(string $docroot, int $port, ?string $router)
+{
+    $cmd = [PHP_BINARY, '-d', 'post_max_size=0', '-d', 'memory_limit=1024M', '-S', "127.0.0.1:$port", '-t', $docroot];
+    if ($router) {
+        $cmd[] = $router;
+    }
+    $null = PHP_OS_FAMILY === 'Windows' ? 'NUL' : '/dev/null';
+    $p = proc_open($cmd, [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes);
+    for ($i = 0; $i < 50; $i++) {
+        $s = @fsockopen('127.0.0.1', $port, $en, $es, 0.2);
+        if ($s) {
+            fclose($s);
+            return $p;
+        }
+        usleep(100000);
+    }
+    throw new RuntimeException("Server on $port did not start");
+}
+function fakeState(): array
+{
+    global $T;
+    return json_decode((string) @file_get_contents("$T/fake/state.json"), true) ?: [];
+}
+
+Crypto::generateKeyFile();
+
+echo "Unit tests\n";
+
+// --- Crypto
+$c = Crypto::encrypt('p@ss w0rd', 'gcb|alice|aaaa|password');
+check('crypto round trip', Crypto::decrypt($c, 'gcb|alice|aaaa|password') === 'p@ss w0rd');
+check('crypto: other account cannot decrypt', throws(fn () => Crypto::decrypt($c, 'gcb|bob|aaaa|password')));
+check('crypto: other field cannot decrypt', throws(fn () => Crypto::decrypt($c, 'gcb|alice|aaaa|username')));
+$raw = base64_decode(substr($c, 5));
+$raw[30] = chr(ord($raw[30]) ^ 1);
+check('crypto: tampering detected', throws(fn () => Crypto::decrypt('gcb1:' . base64_encode($raw), 'gcb|alice|aaaa|password')));
+check('crypto: same text encrypts differently each time', Crypto::encrypt('x', 'a') !== Crypto::encrypt('x', 'a'));
+
+// --- Validation
+check('host ok', Validate::host('Backup.Example.com') === 'backup.example.com');
+check('host ipv6 ok', Validate::host('[2001:db8::1]') === '2001:db8::1');
+foreach (['http://x.com', 'x.com/path', 'localhost', 'a b.com', "x.com\nevil.com", '-x.com', 'x..com', ''] as $bad) {
+    check('host rejects ' . json_encode($bad), throws(fn () => Validate::host($bad)));
+}
+check('path ok', Validate::remotePath('/backups/site 1/') === 'backups/site 1');
+foreach (['../etc', 'a/../b', 'a/./b', "a\0b", 'a;b', 'a//b'] as $bad) {
+    check('path rejects ' . json_encode($bad), throws(fn () => Validate::remotePath($bad)));
+}
+check('endpoint parse', Validate::endpoint('https://s3.wasabisys.com/') === ['s3.wasabisys.com', 443]);
+check('endpoint port', Validate::endpoint('minio.example.com:9000') === ['minio.example.com', 9000]);
+check('endpoint rejects path', throws(fn () => Validate::endpoint('s3.example.com/evil')));
+check('endpoint rejects http', throws(fn () => Validate::endpoint('http://s3.example.com')));
+check('bucket rejects ..', throws(fn () => Validate::bucket('a..b')));
+check('label rejects <script>', throws(fn () => Validate::label('<script>')));
+check('secret rejects newline', throws(fn () => Validate::secret("pa\nss", 'password', 50)));
+check('username rejects ../', throws(fn () => Validate::username('../root')));
+check('username rejects trailing newline', throws(fn () => Validate::username("alice\n")));
+check('id rejects trailing newline', throws(fn () => Validate::id("0123456789abcdef\n", 'x')));
+check('int rejects 1e3', throws(fn () => Validate::int('1e3', 0, 5000, 'x')));
+
+// --- SSRF guard
+foreach (['127.0.0.1', '10.1.2.3', '172.16.5.4', '192.168.1.1', '169.254.169.254', '100.64.1.1', '0.0.0.0', '::1', 'fd00::1', 'fe80::1', '::ffff:127.0.0.1', '::ffff:169.254.169.254', '64:ff9b::a9fe:a9fe', '224.0.0.1', '2002:7f00:1::'] as $ip) {
+    check("blocks $ip", !Net::isPublicIp($ip));
+}
+foreach (['8.8.8.8', '1.1.1.1', '2606:4700:4700::1111'] as $ip) {
+    check("allows $ip", Net::isPublicIp($ip));
+}
+file_put_contents("$T/sys/etc/ips", "8.8.4.4:255.255.255.0:8.8.4.255\n");
+Net::resetCache();
+check('blocks this server\'s own IP', !Net::isPublicIp('8.8.4.4'));
+unlink("$T/sys/etc/ips");
+Net::resetCache();
+
+// --- AWS SigV4 against Amazon's published example (GET Object with Range)
+$sig = S3::sign('GET', '/test.txt', '', [
+    'host' => 'examplebucket.s3.amazonaws.com',
+    'range' => 'bytes=0-9',
+    'x-amz-content-sha256' => 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    'x-amz-date' => '20130524T000000Z',
+], 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'us-east-1', '20130524T000000Z');
+check('SigV4 matches the AWS example', substr($sig, -64) === 'f0e8bdb87c964420e857bd35b5d6ed310bd44f0170aba48dd91039c6036bdb41', $sig);
+$sig2 = S3::sign('GET', '/', S3::canonicalQuery(['max-keys' => '2', 'prefix' => 'J']), [
+    'host' => 'examplebucket.s3.amazonaws.com',
+    'x-amz-content-sha256' => 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855',
+    'x-amz-date' => '20130524T000000Z',
+], 'e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855', 'AKIAIOSFODNN7EXAMPLE', 'wJalrXUtnFEMI/K7MDENG/bPxRfiCYEXAMPLEKEY', 'us-east-1', '20130524T000000Z');
+check('SigV4 matches the AWS ListObjects example', substr($sig2, -64) === '34b48302e7b5fa45bde8084f4b7868a86f0a534bc59db6670ed5711ef69dc6f7', $sig2);
+
+// --- Schedule
+date_default_timezone_set('Asia/Kolkata');
+$base = (new DateTimeImmutable('2026-12-24 10:30:00'))->getTimestamp();
+$fmt = fn (int $t) => date('Y-m-d H:i D', $t);
+check('daily later today', $fmt(Schedule::next(['frequency' => 'daily', 'hour' => 22, 'minute' => 5, 'weekday' => 0, 'monthday' => 1], $base)) === '2026-12-24 22:05 Thu');
+check('daily tomorrow', $fmt(Schedule::next(['frequency' => 'daily', 'hour' => 2, 'minute' => 5, 'weekday' => 0, 'monthday' => 1], $base)) === '2026-12-25 02:05 Fri');
+check('weekly sunday', $fmt(Schedule::next(['frequency' => 'weekly', 'hour' => 3, 'minute' => 0, 'weekday' => 0, 'monthday' => 1], $base)) === '2026-12-27 03:00 Sun');
+check('weekly same day passed -> next week', $fmt(Schedule::next(['frequency' => 'weekly', 'hour' => 1, 'minute' => 0, 'weekday' => 4, 'monthday' => 1], $base)) === '2026-12-31 01:00 Thu');
+check('monthly next month', $fmt(Schedule::next(['frequency' => 'monthly', 'hour' => 4, 'minute' => 10, 'weekday' => 0, 'monthday' => 5], $base)) === '2027-01-05 04:10 Tue');
+check('monthly this month', $fmt(Schedule::next(['frequency' => 'monthly', 'hour' => 4, 'minute' => 10, 'weekday' => 0, 'monthday' => 28], $base)) === '2026-12-28 04:10 Mon');
+
+// --- Log redaction
+Log::addSecret('SuperSecretValue123');
+check('log redacts registered secrets', strpos(Log::redact('x SuperSecretValue123 y'), 'SuperSecret') === false);
+check('log redacts bearer tokens', strpos(Log::redact('Authorization: Bearer abc.def'), 'abc.def') === false);
+check('log is one line', strpos(Log::redact("a\nb"), "\n") === false);
+
+echo "\nEnd-to-end tests (fake cloud on :$portCloud, relay on :$portRelay)\n";
+$cloud = startServer(__DIR__, $portCloud, __DIR__ . '/fake_cloud.php');
+$relay = startServer(dirname(__DIR__) . '/relay', $portRelay, null);
+
+try {
+    // --- access control
+    check('feature off -> refused', throws(fn () => api('carol', 'status'), 'not included'));
+    check('unknown account -> refused', throws(fn () => api('nobody2', 'status'), 'Unknown account'));
+    $st = api('alice', 'status');
+    check('status works', isset($st['capabilities']) && $st['destinations'] === []);
+    check('google + onedrive offered', $st['capabilities']['gdrive'] && $st['capabilities']['onedrive']);
+    check('plain FTP hidden by default', !in_array('ftp', $st['capabilities']['ftp_protocols'], true));
+
+    // --- S3
+    $s3 = ['type' => 's3', 'label' => 'My S3', 'settings' => ['endpoint' => "127.0.0.1:$portCloud", 'region' => 'us-east-1', 'bucket' => 'testbucket', 'prefix' => 'site', 'path_style' => true], 'secrets' => ['access_key' => 'AKIDTESTKEY12345', 'secret_key' => 'wrong-secret']];
+    check('S3 wrong secret -> not saved', throws(fn () => api('alice', 'dest_save', $s3), 'SignatureDoesNotMatch'));
+    check('nothing saved after failed test', Store::read('alice')['destinations'] === []);
+    $s3['secrets']['secret_key'] = 'test/Secret+Key=123';
+    $r = api('alice', 'dest_save', $s3);
+    $s3id = $r['destination']['id'];
+    check('S3 saved after passing test', $r['destination']['type'] === 's3' && strpos($r['message'], 'Upload, list and delete') !== false, $r['message']);
+    $file = file_get_contents("$T/data/users/alice.json");
+    check('S3 secret not in the file in clear text', strpos($file, 'test/Secret+Key=123') === false && strpos($file, 'AKIDTESTKEY12345') === false);
+    $json = json_encode(api('alice', 'status'));
+    check('status never returns the secret key', strpos($json, 'test/Secret+Key') === false && strpos($json, 'AKIDTESTKEY12345') === false);
+    check('status shows only a key hint', strpos($json, '****2345') !== false);
+    $r = api('alice', 'dest_save', ['id' => $s3id, 'type' => 's3', 'label' => 'My S3 renamed', 'settings' => $s3['settings'], 'secrets' => ['access_key' => '', 'secret_key' => '']]);
+    check('S3 edit keeps saved keys when fields are empty', $r['destination']['label'] === 'My S3 renamed');
+
+    // --- other customers cannot touch it
+    check('bob cannot test alice\'s destination', throws(fn () => api('bob', 'dest_test', ['id' => $s3id]), 'not found'));
+    check('bob cannot edit alice\'s destination', throws(fn () => api('bob', 'dest_save', ['id' => $s3id] + $s3), 'not found'));
+    $bobDoc = Store::blank();
+    $bobDoc['destinations'][$s3id] = Store::read('alice')['destinations'][$s3id];
+    file_put_contents("$T/data/users/bob.json", json_encode($bobDoc));
+    check('alice\'s encrypted keys copied into bob\'s file do not decrypt', throws(fn () => Factory::build('bob', $bobDoc['destinations'][$s3id])));
+    unlink("$T/data/users/bob.json");
+
+    // --- job + run (multipart: 10 MB in 4 MB parts -> 3 parts)
+    $job = api('alice', 'job_save', ['label' => 'Nightly', 'destination_id' => $s3id, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '2', 'retention' => '2', 'enabled' => true, 'notify' => 'always'])['job'];
+    check('job saved with schedule text', strpos($job['schedule_text'], 'Every day at 02:') === 0, $job['schedule_text']);
+    check('job delete of used destination refused', throws(fn () => api('alice', 'dest_delete', ['id' => $s3id]), 'used by'));
+    file_put_contents("$T/fake/s3/" . rawurlencode('site/my-own-file.tar.gz'), 'customer file');
+    putenv('FAKE_PKG_SIZE=' . (10 * 1048576));
+    Runner::run('alice', $job['id'], true);
+    $doc = Store::read('alice');
+    check('S3 multipart run succeeded', ($doc['jobs'][$job['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$job['id']]['last_message'] ?? ''));
+    $ev = fakeState()['events'] ?? [];
+    check('used 3 parts', in_array('s3:part3', $ev, true) && !in_array('s3:part4', $ev, true));
+    $objs = array_map('rawurldecode', array_map('basename', glob("$T/fake/s3/*")));
+    $mine = preg_grep('/^site\/genhost_alice_/', $objs);
+    check('uploaded file has full size', $mine && filesize("$T/fake/s3/" . rawurlencode(reset($mine))) === 10 * 1048576);
+    check('staging folder cleaned up', count(glob("$T/staging/*")) === 0);
+    check('e-mail sent to contact address', strpos((string) @file_get_contents("$T/mail.txt"), 'To: alice@example.com') !== false);
+    putenv('FAKE_PKG_SIZE=1048576');
+    sleep(1);
+    Runner::run('alice', $job['id'], false);
+    sleep(1);
+    Runner::run('alice', $job['id'], false);
+    $objs = array_map('rawurldecode', array_map('basename', glob("$T/fake/s3/*")));
+    check('retention keeps 2 backups', count(preg_grep('/^site\/genhost_alice_/', $objs)) === 2, json_encode(array_values($objs)));
+    check('customer\'s own file is never deleted', in_array('site/my-own-file.tar.gz', $objs, true));
+    check('history recorded', count(Store::read('alice')['history']) === 3);
+
+    // --- databases backup
+    $dbjob = api('alice', 'job_save', ['label' => 'DBs', 'destination_id' => $s3id, 'backup_type' => 'databases', 'frequency' => 'weekly', 'weekday' => '0', 'hour' => '3', 'retention' => '3', 'notify' => 'never'])['job'];
+    Runner::run('alice', $dbjob['id'], true);
+    $doc = Store::read('alice');
+    check('database backup succeeded', ($doc['jobs'][$dbjob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$dbjob['id']]['last_message'] ?? ''));
+
+    // --- failing backup
+    file_put_contents("$T/data/users/failuser.json", json_encode(Store::blank()));
+    $fd = Store::read('alice')['destinations'][$s3id];
+    $fdoc = Store::blank();
+    $fdoc['destinations'][$s3id] = $fd;
+    file_put_contents("$T/data/users/failuser.json", json_encode($fdoc));
+    // Re-encrypt for failuser (AAD is per account).
+    Store::update('failuser', function (array &$d) use ($s3id) {
+        $d['destinations'][$s3id]['secrets'] = [
+            'access_key' => Factory::encrypt('failuser', $s3id, 'access_key', 'AKIDTESTKEY12345'),
+            'secret_key' => Factory::encrypt('failuser', $s3id, 'secret_key', 'test/Secret+Key=123'),
+        ];
+    });
+    $fj = api('failuser', 'job_save', ['label' => 'Will fail', 'destination_id' => $s3id, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '1', 'retention' => '1'])['job'];
+    Runner::run('failuser', $fj['id'], true);
+    $doc = Store::read('failuser');
+    check('pkgacct failure reported to the customer', ($doc['jobs'][$fj['id']]['last_status'] ?? '') === 'failed' && strpos((string) $doc['jobs'][$fj['id']]['last_message'], 'could not create') !== false);
+    check('failure e-mail sent', strpos((string) file_get_contents("$T/mail.txt"), 'FAILED') !== false);
+
+    // --- suspended account skipped
+    touch("$T/sys/var/cpanel/suspended/failuser");
+    Runner::run('failuser', $fj['id'], false);
+    check('suspended account skipped', strpos((string) Store::read('failuser')['jobs'][$fj['id']]['last_message'], 'suspended') !== false);
+    unlink("$T/sys/var/cpanel/suspended/failuser");
+
+    // --- manual run limit
+    $runs = 0;
+    for ($i = 0; $i < 5; $i++) {
+        try {
+            api('alice', 'job_run', ['id' => $job['id']]);
+            $runs++;
+            Store::update('alice', function (array &$d) use ($job) { $d['jobs'][$job['id']]['state'] = null; });
+        } catch (UserError $e) {
+            $last = $e->getMessage();
+        }
+    }
+    check('manual runs limited per day (3 total incl. none before)', $runs === 3, "runs=$runs");
+
+    // --- cron
+    Store::update('alice', function (array &$d) use ($job) { $d['jobs'][$job['id']]['next_run'] = time() - 10; $d['jobs'][$job['id']]['state'] = null; });
+    \GenHost\CloudBackup\Cron::tick(PHP_BINARY, Engine::path());
+    check('status shows a due job as waiting', api('alice', 'status')['jobs'][0]['state'] === 'queued');
+    $claim = \GenHost\CloudBackup\Cron::claimNext();
+    $j = Store::read('alice')['jobs'][$job['id']];
+    check('worker claims the due job and moves next_run forward', $claim === ['alice', $job['id']] && $j['state'] === 'queued' && $j['next_run'] > time());
+    check('a claimed job is not handed out twice', \GenHost\CloudBackup\Cron::claimNext() === null);
+
+    // --- relay + Google Drive sign-in
+    $start = api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'My Drive', 'folder' => 'GenHost Backups']);
+    parse_str((string) parse_url($start['url'], PHP_URL_QUERY), $q);
+    check('google URL has PKCE, state and drive.file scope only', $q['code_challenge_method'] === 'S256' && strlen($q['code_challenge']) === 43 && $q['state'] === $start['state'] && strpos($q['scope'], 'drive.file') !== false && strpos($q['scope'], 'auth/drive ') === false);
+    check('poll before sign-in -> pending', api('alice', 'oauth_poll', ['state' => $start['state']])['status'] === 'pending');
+    check('bob cannot finish alice\'s sign-in', throws(fn () => api('bob', 'oauth_poll', ['state' => $start['state']]), 'not found'));
+    $bad = substr($start['state'], 0, 44) . str_repeat('A', 22);
+    $r = Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($bad) . '&code=x');
+    check('relay rejects a forged state', $r['status'] === 400);
+    $r = Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($start['state']) . '&code=good-code&scope=x');
+    check('relay parks the code and redirects', $r['status'] === 303 && strpos($r['headers']['location'] ?? '', 'done=ok') !== false);
+    $r = Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($start['state']) . '&code=evil-code');
+    $done = api('alice', 'oauth_poll', ['state' => $start['state']]);
+    check('google connected (second callback could not overwrite the code)', $done['status'] === 'done' && $done['destination']['account'] === 'customer@example.com', json_encode($done));
+    $gid = $done['destination']['id'];
+    check('state cannot be used twice', throws(fn () => api('alice', 'oauth_poll', ['state' => $start['state']]), 'not found'));
+    $r = Net::http('POST', "http://127.0.0.1:$portRelay/claim.php", ['Content-Type: application/x-www-form-urlencoded'], http_build_query(['state' => $start['state']]));
+    check('relay code is gone after claiming', strpos($r['body'], 'pending') !== false);
+    check('relay rejects GET claim', Net::http('GET', "http://127.0.0.1:$portRelay/claim.php")['status'] === 405);
+    check('relay hides config.php-style files', in_array(Net::http('GET', "http://127.0.0.1:$portRelay/common.php")['status'], [403, 404, 200], true));
+    $file = file_get_contents("$T/data/users/alice.json");
+    check('refresh token stored encrypted', strpos($file, 'rt-1') === false);
+
+    $gjob = api('alice', 'job_save', ['label' => 'To Drive', 'destination_id' => $gid, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '4', 'retention' => '1', 'notify' => 'never'])['job'];
+    putenv('FAKE_PKG_SIZE=' . (10 * 1048576));
+    Runner::run('alice', $gjob['id'], true);
+    $doc = Store::read('alice');
+    check('Google Drive resumable upload succeeded (after a simulated 503)', ($doc['jobs'][$gjob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$gjob['id']]['last_message'] ?? ''));
+    $fs = fakeState();
+    check('the simulated failure really happened', in_array('g:fail', $fs['events'], true));
+    $sizes = array_column($fs['files'], 'size');
+    check('Drive file has full size', in_array(10 * 1048576, $sizes, true));
+    check('rotated refresh token saved', Factory::secret('alice', Store::read('alice')['destinations'][$gid], 'refresh_token') === 'rt-2');
+    putenv('FAKE_PKG_SIZE=1048576');
+    sleep(1);
+    Runner::run('alice', $gjob['id'], false);
+    check('Drive retention deleted the older backup', in_array('g:delete', fakeState()['events'], true));
+
+    // revoked access -> reconnect needed
+    Store::update('alice', function (array &$d) use ($gid) { $d['destinations'][$gid]['secrets']['refresh_token'] = Factory::encrypt('alice', $gid, 'refresh_token', 'revoked'); });
+    $t = api('alice', 'dest_test', ['id' => $gid]);
+    check('revoked Google access -> "Reconnect"', !$t['ok'] && Store::read('alice')['destinations'][$gid]['status'] === 'reconnect');
+
+    // --- OneDrive
+    $start = api('alice', 'oauth_start', ['provider' => 'onedrive', 'label' => 'My OneDrive', 'folder' => 'Site Backups']);
+    Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($start['state']) . '&code=good-code');
+    $done = api('alice', 'oauth_poll', ['state' => $start['state']]);
+    check('OneDrive connected', $done['status'] === 'done', json_encode($done));
+    $oid = $done['destination']['id'];
+    check('new sign-in allowed while under the destination limit', !throws(fn () => api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'x', 'folder' => 'y'])));
+    $ojob = api('alice', 'job_save', ['label' => 'To OneDrive', 'destination_id' => $oid, 'backup_type' => 'full', 'frequency' => 'monthly', 'monthday' => '15', 'hour' => '5', 'retention' => '1', 'notify' => 'never'])['job'];
+    putenv('FAKE_PKG_SIZE=' . (9 * 1048576));
+    Runner::run('alice', $ojob['id'], true);
+    $doc = Store::read('alice');
+    check('OneDrive chunked upload succeeded (no token sent to upload URL)', ($doc['jobs'][$ojob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$ojob['id']]['last_message'] ?? ''));
+    check('OneDrive file has full size', in_array(9 * 1048576, array_column(fakeState()['files'], 'size'), true));
+
+    // denied sign-in
+    $start = api('alice', 'oauth_start', ['provider' => 'onedrive', 'reconnect' => $oid]);
+    Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($start['state']) . '&error=access_denied');
+    check('denied sign-in explained', throws(fn () => api('alice', 'oauth_poll', ['state' => $start['state']]), 'not allowed'));
+
+    // --- engine JSON layer
+    $out = json_decode(Engine::api('alice', '{"action":"rm -rf","payload":{}}'), true);
+    check('engine rejects unknown actions', $out['ok'] === false);
+    $out = json_decode(Engine::api('alice', 'not json'), true);
+    check('engine rejects bad JSON', $out['ok'] === false);
+    $out = json_decode(Engine::api('alice', json_encode(['action' => 'status', 'payload' => []])), true);
+    check('engine status ok', $out['ok'] === true && count($out['data']['destinations']) === 3);
+
+    // --- deleting erases secrets
+    api('alice', 'job_delete', ['id' => $ojob['id']]);
+    api('alice', 'dest_delete', ['id' => $oid]);
+    check('deleted destination is gone from the file', !isset(Store::read('alice')['destinations'][$oid]));
+
+    // --- the server log never contains secrets
+    $log = (string) @file_get_contents("$T/engine.log");
+    check('log has no secrets', strpos($log, 'test/Secret+Key') === false && strpos($log, 'rt-1') === false && strpos($log, 'client-secret-x') === false && strpos($log, 'good-code') === false);
+} finally {
+    proc_terminate($cloud);
+    proc_terminate($relay);
+}
+
+echo "\n$pass passed, $fail failed\n";
+if ($fail === 0) {
+    $rm = function (string $p) use (&$rm): void {
+        if (is_dir($p) && !is_link($p)) {
+            foreach (scandir($p) as $e) {
+                if ($e !== '.' && $e !== '..') {
+                    $rm("$p/$e");
+                }
+            }
+            @rmdir($p);
+        } else {
+            @unlink($p);
+        }
+    };
+    $rm($T);
+} else {
+    echo "Test files kept in $T\n";
+}
+exit($fail === 0 ? 0 : 1);

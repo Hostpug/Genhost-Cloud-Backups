@@ -1,0 +1,295 @@
+<?php
+declare(strict_types=1);
+
+namespace GenHost\CloudBackup;
+
+/**
+ * Everything that touches the operating system or cPanel.
+ * Commands always run from an argv array (never through a shell), with a clean environment.
+ */
+final class Sys
+{
+    /** @var array<string,bool> */
+    private static array $featureCache = [];
+
+    public static function isRoot(): bool
+    {
+        return function_exists('posix_geteuid') && posix_geteuid() === 0;
+    }
+
+    public static function isWindows(): bool
+    {
+        return PHP_OS_FAMILY === 'Windows';
+    }
+
+    private static function which(array $paths): string
+    {
+        foreach ($paths as $p) {
+            if (@is_executable($p)) {
+                return $p;
+            }
+        }
+        return $paths[0];
+    }
+
+    /** @return list<string> */
+    public static function cmd(string $name): array
+    {
+        if (Net::testMode()) {
+            $o = getenv('GCB_CMD_' . strtoupper($name));
+            if (is_string($o) && $o !== '') {
+                $a = json_decode($o, true);
+                if (is_array($a)) {
+                    return $a;
+                }
+            }
+        }
+        switch ($name) {
+            case 'whmapi1':
+                return ['/usr/local/cpanel/bin/whmapi1'];
+            case 'uapi':
+                return ['/usr/local/cpanel/bin/uapi'];
+            case 'pkgacct':
+                return ['/usr/local/cpanel/scripts/pkgacct'];
+            case 'mysqldump':
+                return [self::which(['/usr/bin/mysqldump', '/usr/bin/mariadb-dump', '/usr/local/bin/mysqldump'])];
+            case 'tar':
+                return [self::which(['/bin/tar', '/usr/bin/tar'])];
+            case 'runuser':
+                return [self::which(['/sbin/runuser', '/usr/sbin/runuser', '/usr/bin/runuser'])];
+            case 'keyscan':
+                return [self::which(['/usr/bin/ssh-keyscan', '/bin/ssh-keyscan'])];
+            case 'sendmail':
+                return [self::which(['/usr/sbin/sendmail', '/usr/lib/sendmail']), '-t', '-i'];
+            case 'setsid':
+                return [self::which(['/usr/bin/setsid', '/bin/setsid']), '-f'];
+        }
+        throw new \LogicException("Unknown command $name");
+    }
+
+    /** nice/ionice prefix, so backups never starve the websites on the server. */
+    public static function lowPriority(): array
+    {
+        if (Net::testMode()) {
+            return [];
+        }
+        $p = ['/usr/bin/nice', '-n', '19'];
+        if (@is_executable('/usr/bin/ionice')) {
+            $p = array_merge($p, ['/usr/bin/ionice', '-c', '3']);
+        }
+        return $p;
+    }
+
+    public static function devNull(): string
+    {
+        return self::isWindows() ? 'NUL' : '/dev/null';
+    }
+
+    /**
+     * @param list<string> $argv
+     * @return array{code:int,out:string,err:string}
+     */
+    public static function run(array $argv, ?string $stdin = null, ?string $stdoutFile = null, int $timeout = 0, array $env = []): array
+    {
+        $desc = [
+            0 => $stdin === null ? ['file', self::devNull(), 'r'] : ['pipe', 'r'],
+            1 => $stdoutFile !== null ? ['file', $stdoutFile, 'w'] : ['pipe', 'w'],
+            2 => ['pipe', 'w'],
+        ];
+        $envAll = self::isWindows() ? null : $env + [
+            'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+            'LANG' => 'C',
+            'LC_ALL' => 'C',
+        ];
+        $proc = proc_open($argv, $desc, $pipes, null, $envAll);
+        if (!is_resource($proc)) {
+            throw new \RuntimeException('Could not start ' . $argv[0]);
+        }
+        if ($stdin !== null) {
+            fwrite($pipes[0], $stdin);
+            fclose($pipes[0]);
+        }
+        $out = '';
+        $err = '';
+        $readers = [];
+        if ($stdoutFile === null) {
+            $readers[1] = $pipes[1];
+        }
+        $readers[2] = $pipes[2];
+
+        if (self::isWindows()) {
+            // stream_select does not work on pipes under Windows (only the test suite runs there).
+            if (isset($readers[1])) {
+                $out = (string) stream_get_contents($readers[1]);
+                fclose($readers[1]);
+            }
+            $err = (string) stream_get_contents($readers[2]);
+            fclose($readers[2]);
+            return ['code' => proc_close($proc), 'out' => $out, 'err' => $err];
+        }
+
+        foreach ($readers as $r) {
+            stream_set_blocking($r, false);
+        }
+        $start = time();
+        while ($readers) {
+            $read = array_values($readers);
+            $w = null;
+            $e = null;
+            $n = @stream_select($read, $w, $e, 1);
+            if ($n === false) {
+                break;
+            }
+            foreach ($read as $r) {
+                $k = array_search($r, $readers, true);
+                $chunk = fread($r, 65536);
+                if ($chunk === false || $chunk === '') {
+                    if (feof($r)) {
+                        fclose($r);
+                        unset($readers[$k]);
+                    }
+                    continue;
+                }
+                if ($k === 1) {
+                    if (strlen($out) < 32 * 1048576) {
+                        $out .= $chunk;
+                    }
+                } elseif (strlen($err) < 65536) {
+                    $err .= $chunk;
+                }
+            }
+            if ($timeout > 0 && time() - $start > $timeout) {
+                proc_terminate($proc, 9);
+                foreach ($readers as $r) {
+                    fclose($r);
+                }
+                proc_close($proc);
+                throw new UserError('A system task took too long and was stopped.');
+            }
+        }
+        return ['code' => proc_close($proc), 'out' => $out, 'err' => $err];
+    }
+
+    /** Start a detached background process (its own session, no terminal, output discarded). */
+    public static function spawn(array $argv): void
+    {
+        if (getenv('GCB_NO_SPAWN') === '1') {
+            return;
+        }
+        $null = self::devNull();
+        $proc = proc_open(array_merge(self::cmd('setsid'), $argv), [0 => ['file', $null, 'r'], 1 => ['file', $null, 'w'], 2 => ['file', $null, 'w']], $pipes, null, [
+            'PATH' => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin',
+            'HOME' => '/root',
+            'LANG' => 'C',
+        ]);
+        if (is_resource($proc)) {
+            proc_close($proc);
+        }
+    }
+
+    public static function whmapi(string $function, array $args): array
+    {
+        $argv = array_merge(self::cmd('whmapi1'), ['--output=json', $function]);
+        foreach ($args as $k => $v) {
+            $argv[] = $k . '=' . $v;
+        }
+        $r = self::run($argv, null, null, 120);
+        $j = json_decode($r['out'], true);
+        if (!is_array($j) || empty($j['metadata']['result'])) {
+            throw new \RuntimeException("whmapi1 $function failed: " . substr(trim(($j['metadata']['reason'] ?? '') . ' ' . $r['err']), 0, 300));
+        }
+        return is_array($j['data'] ?? null) ? $j['data'] : [];
+    }
+
+    public static function userExists(string $user): bool
+    {
+        if (!preg_match('/^[a-z0-9][a-z0-9_-]{0,31}$/D', $user) || in_array($user, ['root', 'nobody', 'cpanel', 'system'], true)) {
+            return false;
+        }
+        $f = Paths::sysroot() . '/var/cpanel/users/' . $user;
+        return is_file($f) && !is_link($f);
+    }
+
+    public static function suspended(string $user): bool
+    {
+        return file_exists(Paths::sysroot() . '/var/cpanel/suspended/' . $user);
+    }
+
+    public static function hasFeature(string $user): bool
+    {
+        if (isset(self::$featureCache[$user])) {
+            return self::$featureCache[$user];
+        }
+        $d = self::whmapi('verify_user_has_feature', ['user' => $user, 'feature' => FEATURE]);
+        return self::$featureCache[$user] = !empty($d['has_feature']);
+    }
+
+    public static function contactEmail(string $user): ?string
+    {
+        $raw = Fs::read(Paths::sysroot() . '/var/cpanel/users/' . $user);
+        if ($raw === null || !preg_match('/^CONTACTEMAIL=(.+)$/mD', $raw, $m)) {
+            return null;
+        }
+        $email = trim($m[1]);
+        return filter_var($email, FILTER_VALIDATE_EMAIL) !== false ? $email : null;
+    }
+
+    public static function homedir(string $user): string
+    {
+        $home = null;
+        if (function_exists('posix_getpwnam') && Paths::sysroot() === '') {
+            $pw = posix_getpwnam($user);
+            $home = is_array($pw) ? (string) $pw['dir'] : null;
+        } else {
+            foreach (explode("\n", (string) Fs::read(Paths::sysroot() . '/etc/passwd')) as $line) {
+                $f = explode(':', $line);
+                if (count($f) >= 7 && $f[0] === $user) {
+                    $home = $f[5];
+                }
+            }
+        }
+        if ($home === null || !preg_match('#^/[A-Za-z0-9._/-]+$#D', $home) || strpos($home, '..') !== false || $home === '/') {
+            throw new UserError('Could not find the home directory of this account.');
+        }
+        return $home;
+    }
+
+    public static function diskUsedBytes(string $user): int
+    {
+        try {
+            $d = self::whmapi('accountsummary', ['user' => $user]);
+            $used = (string) ($d['acct'][0]['diskused'] ?? '');
+        } catch (\Throwable $e) {
+            return 0;
+        }
+        if (!preg_match('/^([\d.]+)\s*([KMGT]?)/i', $used, $m)) {
+            return 0;
+        }
+        $mult = ['' => 1, 'K' => 1024, 'M' => 1048576, 'G' => 1073741824, 'T' => 1099511627776][strtoupper($m[2])];
+        return (int) ((float) $m[1] * $mult);
+    }
+
+    /** @return list<string> the account's MySQL databases, as cPanel itself lists them */
+    public static function databases(string $user): array
+    {
+        $r = self::run(array_merge(self::cmd('uapi'), ['--output=json', '--user=' . $user, 'Mysql', 'list_databases']), null, null, 120);
+        $j = json_decode($r['out'], true);
+        if (!is_array($j) || empty($j['result']['status'])) {
+            throw new UserError('Could not get the list of databases from cPanel.');
+        }
+        $out = [];
+        foreach ((array) ($j['result']['data'] ?? []) as $row) {
+            $db = is_array($row) ? ($row['database'] ?? null) : null;
+            if (is_string($db) && preg_match('/^[A-Za-z0-9_]{1,64}$/D', $db)) {
+                $out[] = $db;
+            }
+        }
+        return $out;
+    }
+
+    public static function serverHostname(): string
+    {
+        $h = strtolower((string) gethostname());
+        return preg_match('/^[a-z0-9.-]{1,253}$/D', $h) ? $h : 'localhost';
+    }
+}

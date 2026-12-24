@@ -1,0 +1,12 @@
+[
+    {
+        "id": "genhost_cloudbackup",
+        "name": "Cloud Backups",
+        "type": "link",
+        "group_id": "files",
+        "order": 99,
+        "uri": "genhost_cloudbackup/index.live.php",
+        "feature": "genhost_cloudbackup",
+        "icon": "genhost_cloudbackup.svg"
+    }
+]

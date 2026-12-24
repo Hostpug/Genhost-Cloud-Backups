@@ -1,0 +1,59 @@
+#!/usr/local/cpanel/3rdparty/bin/perl
+# GenHost Cloud Backups: AdminBin (runs as root, called by cPanel for the logged-in user).
+#
+# cPanel tells us WHO is calling (get_caller_username); the request can never choose the account.
+# We pass the request to the PHP engine on stdin and return its JSON answer.
+package bin::admin::GenHost::CloudBackup;
+
+use strict;
+use warnings;
+
+use parent qw( Cpanel::AdminBin::Script::Call );
+
+use IPC::Open3 ();
+use IO::Select ();
+use Symbol     ();
+use Cpanel::JSON ();
+
+my $PHP    = '@PHP@';
+my $ENGINE = '/usr/local/genhost-cloudbackup/bin/engine.php';
+my $MAX_IN = 65536;
+
+__PACKAGE__->run() if !caller;
+
+sub _actions { return qw( REQUEST ); }
+
+sub REQUEST {
+    my ( $self, $json ) = @_;
+
+    my $user = $self->get_caller_username();
+    die "Invalid caller.\n" if !defined $user || $user !~ m/\A[a-z0-9][a-z0-9_-]{0,31}\z/;
+    die "Invalid request.\n" if !defined $json || ref $json || length($json) > $MAX_IN;
+
+    # Clean environment: nothing from the caller reaches the engine.
+    local %ENV = ( PATH => '/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin', HOME => '/root', LANG => 'C' );
+
+    my ( $in, $out, $err ) = ( undef, undef, Symbol::gensym() );
+    my $pid = IPC::Open3::open3( $in, $out, $err, $PHP, '-d', 'display_errors=0', $ENGINE, 'api', $user );
+    print {$in} $json;
+    close $in;
+
+    my ( $stdout, $stderr ) = ( '', '' );
+    my $sel = IO::Select->new( $out, $err );
+    while ( my @ready = $sel->can_read(600) ) {
+        for my $fh (@ready) {
+            my $n = sysread( $fh, my $buf, 65536 );
+            if ( !$n ) { $sel->remove($fh); next; }
+            if ( $fh == $out ) { $stdout .= $buf if length($stdout) < 4_194_304; }
+            else               { $stderr .= $buf if length($stderr) < 65536; }
+        }
+    }
+    kill( 'KILL', $pid ) if $sel->count;    # timed out: never leave the engine hanging
+    waitpid( $pid, 0 );
+
+    my $res = eval { Cpanel::JSON::Load($stdout) };
+    die "The backup service returned an invalid answer.\n" if ref $res ne 'HASH';
+    return $res;
+}
+
+1;
