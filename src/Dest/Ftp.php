@@ -19,6 +19,8 @@ use GenHost\CloudBackup\UserError;
  *   unless the customer explicitly turns that off for a self-signed server.
  * - SFTP: the server's host key is recorded when the destination is saved (trust on first use)
  *   and every later connection must present the same key, so a man in the middle is refused.
+ *   SFTP logs in with a password or with a private key (made for the customer by SshKey, or
+ *   their own). The key is written to a root-only file only for the length of one connection.
  * - The PASV address the server sends is ignored (FTP bounce / SSRF protection).
  */
 final class Ftp implements Destination
@@ -35,10 +37,17 @@ final class Ftp implements Destination
     private string $knownHosts;
     private ?string $ip;
     private ?string $khFile = null;
+    private string $publicKey;
 
-    public function __construct(array $s, string $username, private string $password)
+    /**
+     * $password is the login password, or for key login ($privateKey set) the key's passphrase
+     * ('' when the key has none).
+     */
+    public function __construct(array $s, string $username, private string $password, private ?string $privateKey = null)
     {
-        Log::addSecret($password);
+        if ($password !== '') {
+            Log::addSecret($password);
+        }
         $this->protocol = (string) $s['protocol'];
         $this->host = (string) $s['host'];
         $this->port = (int) $s['port'];
@@ -47,8 +56,12 @@ final class Ftp implements Destination
         $this->dirAbs = !empty($s['dir_abs']) && $this->dir !== '';
         $this->verifyTls = (bool) ($s['verify_tls'] ?? true);
         $this->knownHosts = (string) ($s['known_hosts'] ?? '');
+        $this->publicKey = (string) ($s['public_key'] ?? '');
         if (!in_array($this->protocol, self::protocols(), true)) {
             throw new UserError('This connection type is not available on this server.');
+        }
+        if ($privateKey !== null && $this->protocol !== 'sftp') {
+            throw new UserError('Key login is only available for SFTP.');
         }
         $this->ip = Net::resolvePublic($this->host);
     }
@@ -111,7 +124,6 @@ final class Ftp implements Destination
         $o = Net::baseOptions() + [
             CURLOPT_PROTOCOLS => $proto,
             CURLOPT_USERNAME => $this->user,
-            CURLOPT_PASSWORD => $this->password,
             CURLOPT_RETURNTRANSFER => true,
             CURLOPT_TIMEOUT => 120,
             CURLOPT_FTP_SKIP_PASV_IP => true,
@@ -126,24 +138,64 @@ final class Ftp implements Destination
             $o[CURLOPT_USE_SSL] = CURLUSESSL_ALL;
             $o[CURLOPT_FTPSSLAUTH] = CURLFTPAUTH_TLS;
         }
+        $keyFiles = [];
+        if ($this->privateKey !== null) {
+            // Key login only: never fall back to a password.
+            $keyFiles = $this->writeKeyFiles();
+            $o[CURLOPT_SSH_AUTH_TYPES] = CURLSSH_AUTH_PUBLICKEY;
+            $o[CURLOPT_SSH_PRIVATE_KEYFILE] = $keyFiles[0];
+            // '' = libssh2 works the public key out from the private key.
+            $o[CURLOPT_SSH_PUBLIC_KEYFILE] = $keyFiles[1] ?? '';
+            if ($this->password !== '') {
+                $o[CURLOPT_KEYPASSWD] = $this->password;
+            }
+        } else {
+            $o[CURLOPT_PASSWORD] = $this->password;
+            if ($this->protocol === 'sftp') {
+                $o[CURLOPT_SSH_AUTH_TYPES] = CURLSSH_AUTH_PASSWORD | CURLSSH_AUTH_KEYBOARD;
+            }
+        }
         if ($this->protocol === 'sftp') {
-            $o[CURLOPT_SSH_AUTH_TYPES] = CURLSSH_AUTH_PASSWORD | CURLSSH_AUTH_KEYBOARD;
             $o[CURLOPT_SSH_KNOWNHOSTS] = $this->knownHostsFile();
         }
         $pin = Net::pin($this->host, $this->port, $this->ip);
         if ($pin) {
             $o[CURLOPT_RESOLVE] = $pin;
         }
-        curl_setopt_array($ch, $opts + $o);
-        $body = curl_exec($ch);
-        $res = [
-            'ok' => $body !== false,
-            'body' => is_string($body) ? $body : '',
-            'error' => $body === false ? Log::redact(curl_error($ch)) : '',
-            'uploaded' => (float) curl_getinfo($ch, CURLINFO_SIZE_UPLOAD),
-        ];
-        curl_close($ch);
+        try {
+            curl_setopt_array($ch, $opts + $o);
+            $body = curl_exec($ch);
+            $res = [
+                'ok' => $body !== false,
+                'body' => is_string($body) ? $body : '',
+                'error' => $body === false ? Log::redact(curl_error($ch)) : '',
+                'uploaded' => (float) curl_getinfo($ch, CURLINFO_SIZE_UPLOAD),
+            ];
+            curl_close($ch);
+        } finally {
+            foreach ($keyFiles as $f) {
+                @unlink($f);
+            }
+        }
         return $res;
+    }
+
+    /**
+     * The private key (and its public half when known) in root-only files for one connection;
+     * removed as soon as that connection ends. Paths::tmp() itself is root 0700.
+     * @return list<string>
+     */
+    private function writeKeyFiles(): array
+    {
+        Fs::ensureDir(Paths::tmp());
+        $base = Paths::tmp() . '/sk-' . bin2hex(random_bytes(8));
+        Fs::writeAtomic($base, (string) $this->privateKey);
+        $files = [$base];
+        if ($this->publicKey !== '') {
+            Fs::writeAtomic($base . '.pub', $this->publicKey . "\n");
+            $files[] = $base . '.pub';
+        }
+        return $files;
     }
 
     private function knownHostsFile(): string
@@ -162,7 +214,9 @@ final class Ftp implements Destination
     private function failText(string $what, string $err): string
     {
         $hint = '';
-        if (stripos($err, 'login') !== false || stripos($err, 'authentication') !== false || stripos($err, 'Access denied') !== false) {
+        if ($this->privateKey !== null && (stripos($err, 'authentication') !== false || stripos($err, 'login') !== false || stripos($err, 'public key') !== false || stripos($err, 'Access denied') !== false)) {
+            $hint = ' Check the user name, and that the public key is in ~/.ssh/authorized_keys of that user on the server (and the passphrase, for your own key).';
+        } elseif (stripos($err, 'login') !== false || stripos($err, 'authentication') !== false || stripos($err, 'Access denied') !== false) {
             $hint = ' Check the user name and password.';
         } elseif (stripos($err, 'known_hosts') !== false || stripos($err, 'host key') !== false || stripos($err, 'fingerprint') !== false) {
             $hint = ' The server key changed since this destination was saved. If you expected that, edit and save it again.';

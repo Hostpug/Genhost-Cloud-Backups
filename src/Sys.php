@@ -75,6 +75,8 @@ final class Sys
                 return [self::which(['/sbin/runuser', '/usr/sbin/runuser', '/usr/bin/runuser'])];
             case 'keyscan':
                 return [self::which(['/usr/bin/ssh-keyscan', '/bin/ssh-keyscan'])];
+            case 'keygen':
+                return [self::which(['/usr/bin/ssh-keygen', '/bin/ssh-keygen'])];
             case 'sendmail':
                 return [self::which(['/usr/sbin/sendmail', '/usr/lib/sendmail']), '-t', '-i'];
             case 'setsid':

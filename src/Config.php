@@ -35,6 +35,8 @@ final class Config
             'staging_dir' => '/home/.genhost-cloudbackup',
             'min_free_bytes' => 2147483648,
             'notify_from' => '',
+            // SFTP keys the plugin makes: auto (ed25519 when the SSH library supports it, else RSA 4096), ed25519 or rsa.
+            'sftp_key_type' => 'auto',
         ];
     }
 

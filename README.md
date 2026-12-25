@@ -45,6 +45,7 @@ while every cPanel server has its own hostname.
 | SSRF via customer-typed hosts | S3 endpoints and FTP hosts are resolved and refused if any address is private, loopback, link-local, reserved, CGNAT, IPv4-mapped/NAT64 to those, or one of this server's own IPs. The checked IP is pinned (`CURLOPT_RESOLVE`), so DNS rebinding cannot switch it. FTP PASV addresses are ignored. HTTPS only; redirects never followed. |
 | TLS | Always verified for S3, Google and Microsoft. FTPS requires TLS for login and data; only the customer can switch off certificate checks (for a self-signed server). |
 | SFTP man-in-the-middle | Host key recorded on save (trust on first use, fingerprint shown); every later connection must present the same key. |
+| SFTP key login | Customer picks password, a key made for them (ed25519, or RSA 4096 PEM where libssh2 is older than 1.9; set `sftp_key_type` to force one), or their own key + passphrase. Made keys: only the public key is ever sent to the browser; the private key waits encrypted for at most a day until the storage is saved. Keys and passphrases are encrypted like passwords, written to a root-only file only for one connection and removed straight after; key login never falls back to a password. Passphrases never go on a command line. |
 | Plain FTP | Off unless the admin sets `allow_plain_ftp`. |
 | Root reading user files | Full backups use cPanel's own `pkgacct`. Home-folder backups run `tar` **as the user** (`runuser`), so symlink/hardlink tricks cannot read root's files. Archives are built in a root-only staging folder outside the home (no quota use, no tampering). |
 | Shell injection | No shell anywhere: every command runs from an argv array with a clean environment. All input is whitelisted (`$` anchored with `/D`, so trailing newlines cannot slip through). |
@@ -117,7 +118,7 @@ Edit `/etc/genhost-cloudbackup/config.json`:
 
 Other settings (defaults in `src/Config.php`): `brand` (name in notification e-mails, default "Gryphon Backup"), `allow_plain_ftp` (false), `max_destinations` (5),
 `max_jobs` (5), `max_retention` (30), `max_parallel` (3: backups + restores + copies running at once on the server), `manual_runs_per_day` (3), `restores_per_day` (5),
-`staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`,
+`staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`, `sftp_key_type` (`auto`, `ed25519` or `rsa`),
 `mail_skip_bytes` (5 GB), `archive_skip_bytes` (100 MB), `exclude` (the standard list), `exclude_add` ([]).
 
 ## What backups leave out (full and home-folder backups)
@@ -211,7 +212,9 @@ plus the Restore tab: live index, deleted files dropping off, re-index on re-add
 pkgacct-style archive (files as the customer, temporary MySQL user, DEFINER removal, downloads from S3,
 Google Drive and OneDrive's pre-authorised URL).
 
-FTP/FTPS/SFTP have no automated test yet: check them by hand on the first server.
+SFTP key login: `php tests/sftp_key.php` (43 checks against a local SFTP server, needs Python with
+`paramiko`): made ed25519 and RSA keys, own OpenSSH and PEM keys with passphrases, switching login
+method, no key files or secrets left behind. Plain FTP/FTPS have no automated test yet.
 
 ## To check on the first server (cannot be tested off cPanel)
 - `install_plugin` accepts `install.json` and the SVG icon; the icon appears under Files.
@@ -221,6 +224,7 @@ FTP/FTPS/SFTP have no automated test yet: check them by hand on the first server
 - A full backup, a home-folder backup and a database backup each upload and restore from the Restore tab
   (check the inner layout of a real pkgacct archive: `cpmove-USER/homedir/` or `homedir.tar`, and
   `cpmove-USER/mysql/DB.sql`), and root's `mysql` client works from the engine (uses `/root/.my.cnf`).
-- An SFTP and an FTPS destination save and upload.
+- An SFTP and an FTPS destination save and upload. SFTP with "SSH key (we create it for you)" connects
+  after adding the shown public key to the server (if it fails, try `"sftp_key_type": "rsa"`).
 - `pkgacct --skiphomedir USER DIR` works and the combined full backup restores with `/scripts/restorepkg`.
 - A Bunny Storage zone connects (check the regional hostnames in `Bunny::REGIONS`).

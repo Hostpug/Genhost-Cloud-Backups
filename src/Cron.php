@@ -38,7 +38,8 @@ final class Cron
             }
             OAuth::cleanup();
             self::cleanStaging();
-            foreach (glob(Paths::tmp() . '/kh-*') ?: [] as $f) {
+            // kh-* host keys, sk-* key files left by a crash (normally removed after each connection).
+            foreach (array_merge(glob(Paths::tmp() . '/kh-*') ?: [], glob(Paths::tmp() . '/sk-*') ?: []) as $f) {
                 if (@filemtime($f) < $now - 86400) {
                     @unlink($f);
                 }

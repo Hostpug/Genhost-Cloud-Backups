@@ -44,6 +44,10 @@ final class Factory
             case 's3':
                 return new S3($s, self::secret($user, $dest, 'access_key'), self::secret($user, $dest, 'secret_key'));
             case 'ftp':
+                if (in_array($s['auth'] ?? 'password', ['key', 'own_key'], true)) {
+                    $pass = isset($dest['secrets']['passphrase']) ? self::secret($user, $dest, 'passphrase') : '';
+                    return new Ftp($s, self::secret($user, $dest, 'username'), $pass, self::secret($user, $dest, 'private_key'));
+                }
                 return new Ftp($s, self::secret($user, $dest, 'username'), self::secret($user, $dest, 'password'));
             case 'bunny':
                 return new Bunny($s, self::secret($user, $dest, 'password'));

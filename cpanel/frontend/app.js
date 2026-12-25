@@ -830,11 +830,29 @@
         var plainWarn = el('div', { class: 'gcb-alert gcb-alert-warn', text: 'Plain FTP sends your password and files unencrypted. Use FTPS or SFTP if your server supports it.' });
         var tlsRow = el('div', { class: 'gcb-field' }, checkbox('verify_tls', 'Verify the server\u2019s TLS certificate (recommended)', d ? !!s.verify_tls : true));
         var rescan = sftp && d ? el('div', { class: 'gcb-field' }, checkbox('rescan_key', 'The server key has changed: read it again', false)) : null;
+        var userField = field(sftp ? 'SSH user name' : 'FTP user name', input('username', s.username, { maxlength: 128 }));
+        var pwField = field(sftp ? 'SSH password' : 'FTP password', input('password', '', { type: 'password', maxlength: 256, autocomplete: 'new-password', placeholder: d && (s.auth || 'password') === 'password' ? 'Saved; leave empty to keep' : '' }));
+        var savedAuth = s.auth || 'password';
+        var authSel = sftp ? select('auth', [['password', 'Password'], ['key', 'SSH key (we create it for you)'], ['own_key', 'My own private key']], savedAuth) : null;
+        var keyId = input('key_id', '', { type: 'hidden' });
+        var keyBox = sftp ? sshKeyBox(d && savedAuth === 'key' ? d : null, keyId) : null;
+        var ownBox = sftp ? el('div', {},
+            field('Private key', el('textarea', { name: 'private_key', class: 'gcb-input gcb-textarea', rows: 6, spellcheck: 'false', autocomplete: 'off',
+                placeholder: d && savedAuth === 'own_key' ? 'Saved; leave empty to keep' : '-----BEGIN OPENSSH PRIVATE KEY-----\n...\n-----END OPENSSH PRIVATE KEY-----' }),
+                'OpenSSH or PEM format. For a PuTTY .ppk key, export it as OpenSSH key in PuTTYgen first.'),
+            field('Passphrase (only if the key has one)', input('passphrase', '', { type: 'password', maxlength: 256, autocomplete: 'new-password', placeholder: d && savedAuth === 'own_key' ? 'Saved; leave empty to keep' : '' }))) : null;
         function sync() {
             var p = protoSel.value;
             plainWarn.style.display = p === 'ftp' ? 'block' : 'none';
             tlsRow.style.display = (p === 'ftps' || p === 'ftps_implicit') ? 'block' : 'none';
+            if (sftp) {
+                pwField.style.display = authSel.value === 'password' ? '' : 'none';
+                keyBox.box.style.display = authSel.value === 'key' ? '' : 'none';
+                ownBox.style.display = authSel.value === 'own_key' ? '' : 'none';
+                if (authSel.value === 'key') { keyBox.ensure(); }
+            }
         }
+        if (sftp) { authSel.addEventListener('change', sync); }
         if (!sftp) { protoSel.addEventListener('change', function () { portInput.value = PROTO_PORTS[protoSel.value]; sync(); }); }
         var form = el('form', { class: 'gcb-form', novalidate: true },
             field('Name', input('label', d ? d.label : (sftp ? 'My SFTP server' : 'My FTP server'), { maxlength: 60 })),
@@ -843,22 +861,71 @@
             el('div', { class: 'gcb-grid gcb-grid-hostport' },
                 field('Server', input('host', s.host, { maxlength: 253, placeholder: 'backup.example.com or 203.0.113.10' })),
                 field('Port', portInput)),
-            el('div', { class: 'gcb-grid' },
-                field(sftp ? 'SSH user name' : 'FTP user name', input('username', s.username, { maxlength: 128 })),
-                field(sftp ? 'SSH password' : 'FTP password', input('password', '', { type: 'password', maxlength: 256, autocomplete: 'new-password', placeholder: d ? 'Saved; leave empty to keep' : '' }))),
+            sftp ? el('div', { class: 'gcb-grid' }, userField, field('Log in with', authSel)) : el('div', { class: 'gcb-grid' }, userField, pwField),
+            sftp ? pwField : null, sftp ? keyBox.box : null, sftp ? keyId : null, ownBox,
             field('Folder (optional)', input('dir', s.dir, { maxlength: 255, placeholder: sftp ? '/home/backups' : 'backups' }), 'Start with / for a full path (e.g. /home/backups). Without /, it is inside the folder you land in after logging in. Created if missing.'),
             tlsRow, rescan,
-            el('div', { class: 'gcb-note' }, icon('lock'), el('span', { text: sftp ? 'The server\u2019s SSH key is recorded when you connect, and later connections must show the same key.' : 'Your password is stored encrypted and is never shown again.' })),
+            el('div', { class: 'gcb-note' }, icon('lock'), el('span', { text: sftp ? 'Passwords and private keys are stored encrypted and never shown again. The server\u2019s SSH key is recorded when you connect, and later connections must show the same key.' : 'Your password is stored encrypted and is never shown again.' })),
             el('div', { class: 'gcb-form-actions' }, b));
         sync();
         var dlg = openView(d ? 'Edit ' + KIND_NAMES[mode] + ' storage' : 'Connect ' + (sftp ? 'an SFTP (SSH) server' : 'an FTP server'), form, null, mode);
         submitForm(form, b, 'Testing the connection\u2026', function (v) {
             return api('dest_save', {
                 id: d ? d.id : '', type: 'ftp', label: v.label,
-                settings: { protocol: v.protocol, host: v.host, port: v.port, dir: v.dir, verify_tls: v.verify_tls, rescan_key: !!v.rescan_key },
-                secrets: { username: v.username, password: v.password }
+                settings: { protocol: v.protocol, host: v.host, port: v.port, dir: v.dir, verify_tls: v.verify_tls, rescan_key: !!v.rescan_key, auth: v.auth || 'password', key_id: v.key_id || '' },
+                secrets: v.auth === 'key' ? { username: v.username }
+                    : v.auth === 'own_key' ? { username: v.username, private_key: v.private_key || '', passphrase: v.passphrase || '' }
+                    : { username: v.username, password: v.password }
             }).then(function (r) { dlg.close(); if (d) { toast(r.message); load(); } else { afterConnect(r); } });
         });
+    }
+
+    /**
+     * The "SSH key (we create it for you)" panel: asks the server for a new key pair the first
+     * time it is shown (or on "Create a new key") and shows the public key to copy.
+     */
+    function sshKeyBox(d, keyIdInput) {
+        var pub = el('textarea', { class: 'gcb-input gcb-textarea gcb-pubkey', rows: 3, readonly: true, spellcheck: 'false', 'aria-label': 'Public key' });
+        var fp = el('small', { class: 'gcb-help' });
+        var cmd = el('code', { class: 'gcb-cmd' });
+        var status = el('div', { class: 'gcb-help' });
+        var started = false;
+        function show(p, f) {
+            pub.value = p;
+            fp.textContent = f ? 'Fingerprint: ' + f : '';
+            cmd.textContent = "mkdir -p ~/.ssh && chmod 700 ~/.ssh && echo '" + p + "' >> ~/.ssh/authorized_keys && chmod 600 ~/.ssh/authorized_keys";
+        }
+        function create() {
+            started = true;
+            busy(newBtn, true, 'Creating key\u2026');
+            status.textContent = '';
+            api('sftp_keygen', {}).then(function (r) {
+                keyIdInput.value = r.key_id;
+                show(r.public_key, r.fingerprint);
+                busy(newBtn, false);
+            }).catch(function (err) { busy(newBtn, false); started = false; status.textContent = err.message; });
+        }
+        function copy(text, b) {
+            var done = function () { b.textContent = 'Copied'; setTimeout(function () { b.textContent = 'Copy'; }, 1500); };
+            if (navigator.clipboard && window.isSecureContext) { navigator.clipboard.writeText(text).then(done, function () { pub.select(); }); }
+            else { pub.select(); try { document.execCommand('copy'); done(); } catch (e) { /* select is enough */ } }
+        }
+        var copyBtn = btn('Copy', '', function () { if (pub.value) { copy(pub.value, copyBtn); } });
+        var copyCmd = btn('Copy', '', function () { if (cmd.textContent) { copy(cmd.textContent, copyCmd); } });
+        var newBtn = btn('Create a new key', '', function () { create(); });
+        if (d && d.public_key) { started = true; show(d.public_key, d.key_fingerprint); }
+        var box = el('div', { class: 'gcb-keybox' },
+            el('div', { class: 'gcb-field-label', text: 'Public key: add it to the server' }),
+            pub, fp,
+            el('div', { class: 'gcb-keybox-actions' }, copyBtn, newBtn),
+            el('ol', { class: 'gcb-steps' },
+                el('li', { text: 'Log in to your backup server as the SSH user above.' }),
+                el('li', {}, 'Add the public key to ', el('code', { text: '~/.ssh/authorized_keys' }), '. This command does it:',
+                    el('div', { class: 'gcb-steps-cmd' }, cmd, copyCmd)),
+                el('li', { text: 'Come back here and click Test and connect.' })),
+            status,
+            el('small', { class: 'gcb-help', text: 'The private key stays on this hosting server, encrypted. If you delete this storage, also remove the key line from authorized_keys.' }));
+        return { box: box, ensure: function () { if (!started) { create(); } } };
     }
 
     function testDest(d, b) {

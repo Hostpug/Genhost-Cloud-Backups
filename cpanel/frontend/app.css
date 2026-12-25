@@ -282,3 +282,12 @@
 @media (prefers-reduced-motion: reduce) {
     .gcb-spin, .gcb-health-run .gcb-dot { animation: none; }
 }
+
+/* SFTP key login */
+.gcb-keybox { border: 1px solid var(--gcb-border); border-radius: 10px; padding: 11px 12px; margin: 2px 0 12px; background: var(--gcb-bg); }
+.gcb-keybox .gcb-pubkey { min-height: 0; font-size: 11.5px; word-break: break-all; background: #fff; }
+.gcb-keybox-actions { display: flex; gap: 6px; margin: 6px 0 8px; }
+.gcb-steps { margin: 4px 0 6px; padding-left: 18px; font-size: 12.5px; color: var(--gcb-text); }
+.gcb-steps li { margin: 3px 0; }
+.gcb-steps-cmd { display: flex; gap: 6px; align-items: flex-start; margin-top: 4px; }
+.gcb-cmd { flex: 1; display: block; font-family: Consolas, Menlo, monospace; font-size: 11px; background: #fff; border: 1px solid var(--gcb-line); border-radius: 6px; padding: 6px 8px; word-break: break-all; max-height: 88px; overflow: auto; }

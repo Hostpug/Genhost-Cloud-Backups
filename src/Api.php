@@ -14,7 +14,7 @@ use GenHost\CloudBackup\Dest\S3;
  */
 final class Api
 {
-    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel', 'excludes_save'];
+    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel', 'excludes_save', 'sftp_keygen'];
 
     public static function handle(string $user, string $action, array $p): array
     {
@@ -54,6 +54,8 @@ final class Api
                 return self::queueCancel($user, $p);
             case 'excludes_save':
                 return self::excludesSave($user, $p);
+            case 'sftp_keygen':
+                return self::sftpKeygen($user);
         }
         throw new UserError('Unknown action.');
     }
@@ -167,8 +169,13 @@ final class Api
                         'protocol' => $s['protocol'] ?? '', 'host' => $s['host'] ?? '', 'port' => $s['port'] ?? 21,
                         'dir' => (!empty($s['dir_abs']) && ($s['dir'] ?? '') !== '' ? '/' : '') . ($s['dir'] ?? ''), 'verify_tls' => !empty($s['verify_tls']),
                         'username' => Factory::secret($user, $d, 'username'),
+                        'auth' => self::ftpAuth($s),
                     ];
                     $v['fingerprints'] = $s['fingerprints'] ?? [];
+                    if (($s['public_key'] ?? '') !== '') {
+                        $v['public_key'] = $s['public_key'];
+                        $v['key_fingerprint'] = $s['key_fingerprint'] ?? '';
+                    }
                     break;
                 default:
                     $v['settings'] = ['folder' => $s['folder'] ?? ''];
@@ -284,11 +291,54 @@ final class Api
                     $settings['fingerprints'] = $keys['fingerprints'];
                 }
             }
-            $plain = [
-                'username' => Validate::secret($sec['username'] ?? null, 'user name', 128),
-                'password' => self::secretInput($sec, 'password', 'password', $existing, $user, 256),
-            ];
-            $conn = new Ftp($settings, $plain['username'], $plain['password']);
+            $plain = ['username' => Validate::secret($sec['username'] ?? null, 'user name', 128)];
+            $auth = $protocol === 'sftp' ? Validate::enum($in['auth'] ?? 'password', ['password', 'key', 'own_key'], 'login method') : 'password';
+            // A saved secret is only reused when the login method stays the same.
+            $same = $existing !== null && self::ftpAuth($existing['settings'] ?? []) === $auth;
+            $keep = $same ? $existing : null;
+            $settings['auth'] = $auth;
+            if ($auth === 'password') {
+                $plain['password'] = self::secretInput($sec, 'password', 'password', $keep, $user, 256);
+                $conn = new Ftp($settings, $plain['username'], $plain['password']);
+            } elseif ($auth === 'key') {
+                $keyId = is_string($in['key_id'] ?? null) ? $in['key_id'] : '';
+                if ($keyId !== '') {
+                    $new = self::pendingKey($user, $keyId);
+                    $plain['private_key'] = $new['private'];
+                    $settings['public_key'] = $new['public'];
+                    $settings['key_fingerprint'] = $new['fingerprint'];
+                } elseif ($keep !== null && isset($keep['secrets']['private_key'])) {
+                    $plain['private_key'] = Factory::secret($user, $keep, 'private_key');
+                    $settings['public_key'] = (string) ($keep['settings']['public_key'] ?? '');
+                    $settings['key_fingerprint'] = (string) ($keep['settings']['key_fingerprint'] ?? '');
+                } else {
+                    throw new UserError('Please create the SSH key first.');
+                }
+                $conn = new Ftp($settings, $plain['username'], '', $plain['private_key']);
+            } else {
+                $pasted = $sec['private_key'] ?? '';
+                if (is_string($pasted) && trim($pasted) !== '') {
+                    $plain['private_key'] = SshKey::normalise($pasted)['private'];
+                    $pass = $sec['passphrase'] ?? '';
+                    if (is_string($pass) && $pass !== '') {
+                        $plain['passphrase'] = Validate::secret($pass, 'passphrase', 256);
+                    }
+                } elseif ($keep !== null && isset($keep['secrets']['private_key'])) {
+                    $plain['private_key'] = Factory::secret($user, $keep, 'private_key');
+                    $pass = $sec['passphrase'] ?? '';
+                    if (is_string($pass) && $pass !== '') {
+                        $plain['passphrase'] = Validate::secret($pass, 'passphrase', 256);
+                    } elseif (isset($keep['secrets']['passphrase'])) {
+                        $plain['passphrase'] = Factory::secret($user, $keep, 'passphrase');
+                    }
+                } else {
+                    throw new UserError('Please paste your private key.');
+                }
+                if (!isset($plain['passphrase']) && SshKey::isEncrypted($plain['private_key'])) {
+                    throw new UserError('This key is protected by a passphrase. Please enter it.');
+                }
+                $conn = new Ftp($settings, $plain['username'], $plain['passphrase'] ?? '', $plain['private_key']);
+            }
         }
 
         // Nothing is saved unless the connection really works.
@@ -311,9 +361,59 @@ final class Api
                 'id' => $id, 'type' => $type, 'label' => $label, 'settings' => $settings, 'secrets' => $secrets,
                 'created' => $doc['destinations'][$id]['created'] ?? time(), 'updated' => time(), 'status' => 'ok',
             ];
+            if (($settings['auth'] ?? '') === 'key') {
+                // The new key is in use now: drop it from the waiting area.
+                unset($doc['pending_key']);
+            }
             return $doc['destinations'][$id];
         });
         return ['destination' => self::destView($user, $record), 'message' => $message . self::scanNote($user, $id)];
+    }
+
+    /** Login method of an FTP/SFTP destination (records from before key login are password). */
+    public static function ftpAuth(array $settings): string
+    {
+        $a = (string) ($settings['auth'] ?? 'password');
+        return in_array($a, ['password', 'key', 'own_key'], true) ? $a : 'password';
+    }
+
+    /**
+     * Make a new SSH key pair for SFTP key login. The private key waits (encrypted) in the
+     * account's settings until the destination is saved with it, for at most a day; only the
+     * public key is returned. One waiting key per account: a new one replaces the old.
+     */
+    private static function sftpKeygen(string $user): array
+    {
+        if (!in_array('sftp', Ftp::protocols(), true)) {
+            throw new UserError('SFTP is not available on this server.');
+        }
+        $key = SshKey::generate('backup-' . $user . '-' . gmdate('Ymd'));
+        $keyId = Crypto::randomId();
+        Store::update($user, static function (array &$doc) use ($user, $keyId, $key): void {
+            $doc['pending_key'] = [
+                'id' => $keyId,
+                'blob' => Crypto::encrypt($key['private'], 'gcb-pending-key|' . $user . '|' . $keyId),
+                'public' => $key['public'],
+                'fingerprint' => $key['fingerprint'],
+                't' => time(),
+            ];
+        });
+        return ['key_id' => $keyId, 'public_key' => $key['public'], 'fingerprint' => $key['fingerprint']];
+    }
+
+    /** @return array{private:string,public:string,fingerprint:string} */
+    private static function pendingKey(string $user, string $keyId): array
+    {
+        $doc = Store::read($user);
+        $p = $doc['pending_key'] ?? null;
+        if (!is_array($p) || !is_string($p['id'] ?? null) || !hash_equals($p['id'], $keyId) || (int) ($p['t'] ?? 0) < time() - 86400) {
+            throw new UserError('This SSH key has expired or was replaced. Please create a new key and add it to the server again.');
+        }
+        return [
+            'private' => Crypto::decrypt((string) $p['blob'], 'gcb-pending-key|' . $user . '|' . $keyId),
+            'public' => (string) $p['public'],
+            'fingerprint' => (string) $p['fingerprint'],
+        ];
     }
 
     /** Index the backups already in a storage that was just added (e.g. the same one again after a disaster). */
