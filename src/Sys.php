@@ -85,7 +85,9 @@ final class Sys
         }
         $p = ['/usr/bin/nice', '-n', '19'];
         if (@is_executable('/usr/bin/ionice')) {
-            $p = array_merge($p, ['/usr/bin/ionice', '-c', '3']);
+            // Best-effort class at the lowest level: still yields to websites, but unlike the
+            // "idle" class (-c 3) it cannot be stalled for hours on a disk that is never idle.
+            $p = array_merge($p, ['/usr/bin/ionice', '-c', '2', '-n', '7']);
         }
         return $p;
     }

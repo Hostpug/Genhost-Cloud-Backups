@@ -23,7 +23,8 @@ bin/admin/GenHost/CloudBackup    (Perl, root)  ── clean env, JSON on stdin
 /usr/local/genhost-cloudbackup/bin/engine.php  (PHP, root)
    ├─ settings  /var/cpanel/genhost-cloudbackup/users/<user>.json   (0600, secrets encrypted)
    ├─ key       /etc/genhost-cloudbackup/master.key                  (0600, kept apart)
-   └─ cron      /etc/cron.d/genhost-cloudbackup  → up to max_parallel workers
+   ├─ queue     /var/cpanel/genhost-cloudbackup/queue.json           (backups, restores, copies)
+   └─ cron      /etc/cron.d/genhost-cloudbackup  → up to max_parallel workers take tasks from the queue
 ```
 
 Google/Microsoft sign-in goes through a tiny **relay** (two PHP files on one https site, e.g.
@@ -47,7 +48,7 @@ while every cPanel server has its own hostname.
 | Shell injection | No shell anywhere: every command runs from an argv array with a clean environment. All input is whitelisted (`$` anchored with `/D`, so trailing newlines cannot slip through). |
 | XSS / CSRF | The page inserts all text with `textContent`. Requests go through cPanel's UAPI under the session's `cpsess` token. |
 | Logs | Every decrypted secret is registered and scrubbed from the log; bearer tokens and `password=` style values are redacted too. |
-| Load | `nice`/`ionice`, one job per account at a time, `max_parallel` backups per server, free-space check before each run. |
+| Load | One server-wide queue for backups, restores and copies: at most `max_parallel` (3) run at once, never two of the same account. Restores/copies start first, then backups started by hand, then scheduled ones. Waiting tasks are entries in a file, not sleeping processes. Everything runs under `nice -n 19` and `ionice -c 2 -n 7`; free-space check before each run. |
 
 Root can always decrypt (it has to, to upload on schedule); that is true of every server-side backup tool.
 
@@ -109,7 +110,7 @@ Edit `/etc/genhost-cloudbackup/config.json`:
 ```
 
 Other settings (defaults in `src/Config.php`): `brand`, `allow_plain_ftp` (false), `max_destinations` (5),
-`max_jobs` (5), `max_retention` (30), `max_parallel` (1), `manual_runs_per_day` (3), `restores_per_day` (5),
+`max_jobs` (5), `max_retention` (30), `max_parallel` (3: backups + restores + copies running at once on the server), `manual_runs_per_day` (3), `restores_per_day` (5),
 `staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`.
 
 ## Restoring
@@ -131,6 +132,16 @@ For each backup the customer can:
   backup → files; database backup → databases. Files go into a new folder
   (`~/cloudbackup-restores/restore-YYYYMMDD-HHMMSS`, default) or back to their original place.
 - **Copy to home folder**: puts the archive in `~/cloudbackup-restores/` (counts against their quota).
+- **Lock / Unlock**: a locked backup is never deleted by a job's retention and does not count towards
+  "keep the last N". All backups start unlocked; only the customer locks them.
+- **Note**: one line of plain text (300 characters) shown under the backup.
+
+Locks and notes are kept in the account's settings on this server (not in the storage). Deleting the
+storage from the plugin, or deleting the file in the storage itself, removes them.
+
+Restores, copies and backups started by hand wait in the server queue when `max_parallel` tasks are
+already running; the page shows how many are ahead and offers **Cancel** until the task starts. A
+cancelled restore does not count towards `restores_per_day`.
 
 How it stays safe (the archive is untrusted: the customer controls the storage):
 - Root only downloads into the root-only staging folder, lists the archive (`tar -t`) and copies single

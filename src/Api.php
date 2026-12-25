@@ -13,7 +13,7 @@ use GenHost\CloudBackup\Dest\S3;
  */
 final class Api
 {
-    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start'];
+    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel'];
 
     public static function handle(string $user, string $action, array $p): array
     {
@@ -47,6 +47,10 @@ final class Api
                 return self::backupsList($user, $p);
             case 'restore_start':
                 return self::restoreStart($user, $p);
+            case 'backup_mark':
+                return self::backupMark($user, $p);
+            case 'queue_cancel':
+                return self::queueCancel($user, $p);
         }
         throw new UserError('Unknown action.');
     }
@@ -82,6 +86,8 @@ final class Api
                 'max_retention' => Config::int('max_retention'),
                 'manual_runs_per_day' => Config::int('manual_runs_per_day'),
                 'restores_per_day' => Config::int('restores_per_day'),
+                'max_parallel' => max(1, Config::int('max_parallel')),
+                'note_length' => self::NOTE_MAX,
             ],
             'brand' => Config::str('brand'),
             'timezone' => date_default_timezone_get(),
@@ -100,14 +106,24 @@ final class Api
             return null;
         }
         $running = Restore::isRunning($user);
-        $queued = !$running && ($r['state'] ?? '') !== '' && (int) ($r['queued_at'] ?? 0) > time() - 900;
+        $pos = $running ? null : Queue::position($user, 'restore', (string) ($r['id'] ?? ''));
+        $state = $running || ($pos['running'] ?? false) ? 'running' : ($pos !== null ? 'queued' : '');
+        $status = (string) ($r['status'] ?? '');
+        $message = (string) ($r['message'] ?? '');
+        if ($state === '' && ($r['state'] ?? '') !== '') {
+            // Neither running nor waiting, but never finished: the server restarted during it.
+            $status = 'failed';
+            $message = 'The restore was interrupted (the server restarted or the task was stopped). Nothing may have been restored: please start it again.';
+        }
         return [
+            'id' => (string) ($r['id'] ?? ''),
             'name' => (string) ($r['name'] ?? ''),
             'mode' => (string) ($r['mode'] ?? ''),
             'dest_label' => $doc['destinations'][$r['dest_id'] ?? '']['label'] ?? '',
-            'state' => $running ? 'running' : ($queued ? 'queued' : ''),
-            'status' => (string) ($r['status'] ?? ''),
-            'message' => (string) ($r['message'] ?? ''),
+            'state' => $state,
+            'ahead' => $state === 'queued' ? (int) $pos['ahead'] : 0,
+            'status' => $status,
+            'message' => $message,
             'finished_text' => self::when((int) ($r['finished'] ?? 0)),
         ];
     }
@@ -161,8 +177,10 @@ final class Api
     private static function jobView(string $user, array $j, array $doc): array
     {
         $running = Runner::isRunning($user, (string) $j['id']);
+        $pos = $running ? null : Queue::position($user, 'backup', (string) $j['id']);
+        $running = $running || ($pos['running'] ?? false);
         $due = !empty($j['enabled']) && (int) ($j['next_run'] ?? 0) > 0 && (int) $j['next_run'] <= time();
-        $queued = !$running && ($due || (($j['state'] ?? null) === 'queued' && (int) ($j['queued_at'] ?? 0) > time() - 900));
+        $queued = !$running && ($pos !== null || $due);
         return [
             'id' => $j['id'],
             'label' => $j['label'],
@@ -179,6 +197,7 @@ final class Api
             'enabled' => !empty($j['enabled']),
             'notify' => $j['notify'] ?? 'failure',
             'state' => $running ? 'running' : ($queued ? 'queued' : ''),
+            'ahead' => $queued && $pos !== null ? (int) $pos['ahead'] : 0,
             'next_run' => !empty($j['enabled']) ? (int) ($j['next_run'] ?? 0) : 0,
             'next_run_text' => !empty($j['enabled']) ? self::when((int) ($j['next_run'] ?? 0)) : '',
             'last_run_text' => self::when((int) ($j['last_run'] ?? 0)),
@@ -345,7 +364,7 @@ final class Api
                     throw new UserError('This destination is used by the backup job "' . $j['label'] . '". Delete or change that job first.');
                 }
             }
-            unset($doc['destinations'][$id], $doc['catalog'][$id]);
+            unset($doc['destinations'][$id], $doc['catalog'][$id], $doc['marks'][$id]);
         });
         return ['message' => 'Destination deleted. Its saved login has been erased from this server. Backups already uploaded stay in your storage.'];
     }
@@ -471,6 +490,7 @@ final class Api
             }
             unset($doc['jobs'][$id]);
         });
+        Queue::cancel($user, 'backup', $id);
         return ['message' => 'Backup job deleted. Backups already uploaded stay in your storage.'];
     }
 
@@ -480,26 +500,27 @@ final class Api
         if (Runner::isRunning($user, $id)) {
             throw new UserError('This job is already running.');
         }
+        if (Queue::has($user, 'backup', $id)) {
+            throw new UserError('This job is already waiting to start.');
+        }
         $limit = Config::int('manual_runs_per_day');
-        Store::update($user, static function (array &$doc) use ($id, $limit): void {
+        Store::update($user, static function (array &$doc) use ($id, $limit, $user): void {
             if (!isset($doc['jobs'][$id])) {
                 throw new UserError('Backup job not found.');
-            }
-            $job = $doc['jobs'][$id];
-            if (($job['state'] ?? null) === 'queued' && (int) ($job['queued_at'] ?? 0) > time() - 900) {
-                throw new UserError('This job is already waiting to start.');
             }
             $recent = array_values(array_filter($doc['manual_runs'], static fn ($t) => is_int($t) && $t > time() - 86400));
             if (count($recent) >= $limit) {
                 throw new UserError("You can start up to $limit backups by hand per day. Scheduled backups still run as normal.");
             }
+            // Added while the account's settings are locked, so two clicks cannot both count.
+            if (!Queue::add($user, 'backup', $id, true)) {
+                throw new UserError('This job is already waiting to start.');
+            }
             $recent[] = time();
             $doc['manual_runs'] = $recent;
-            $doc['jobs'][$id]['state'] = 'queued';
-            $doc['jobs'][$id]['queued_at'] = time();
         });
-        Sys::spawn([PHP_BINARY, Engine::path(), 'run', $user, $id, 'manual']);
-        return ['message' => 'Backup started. It can take from a few minutes to a few hours, depending on the size of your account.'];
+        Queue::kick();
+        return ['message' => self::queuedText($user, 'backup', $id, 'Backup')];
     }
 
     // ---------------------------------------------------------------- restore
@@ -522,10 +543,15 @@ final class Api
                 $error = $e->getMessage();
             }
         }
-        $cat = Store::read($user)['catalog'][$id] ?? ['files' => [], 'scanned' => 0, 'error' => ''];
+        $doc = Store::read($user);
+        $cat = $doc['catalog'][$id] ?? ['files' => [], 'scanned' => 0, 'error' => ''];
+        $marks = is_array($doc['marks'][$id] ?? null) ? $doc['marks'][$id] : [];
         $files = [];
         foreach ((array) ($cat['files'] ?? []) as $f) {
+            $m = $marks[$f['name']] ?? [];
             $files[] = [
+                'note' => (string) ($m['note'] ?? ''),
+                'locked' => !empty($m['locked']),
                 'id' => $f['id'], 'name' => $f['name'], 'type' => $f['type'],
                 'type_text' => Backup::LABELS[$f['type']] ?? $f['type'],
                 'time_text' => self::when((int) $f['t']),
@@ -583,8 +609,8 @@ final class Api
         }
         $id = Crypto::randomId();
         $limit = Config::int('restores_per_day');
-        Store::update($user, static function (array &$doc) use ($id, $destId, $file, $mode, $target, $files, $databases, $limit): void {
-            if (is_array($doc['restore']) && ($doc['restore']['state'] ?? '') !== '' && (int) ($doc['restore']['queued_at'] ?? 0) > time() - 900) {
+        Store::update($user, static function (array &$doc) use ($id, $destId, $file, $mode, $target, $files, $databases, $limit, $user): void {
+            if (Queue::has($user, 'restore')) {
                 throw new UserError('A restore is already waiting to start.');
             }
             $recent = array_values(array_filter($doc['restore_runs'], static fn ($t) => is_int($t) && $t > time() - 86400));
@@ -598,13 +624,127 @@ final class Api
                 'mode' => $mode, 'target' => $target, 'files' => $files, 'databases' => $databases,
                 'state' => 'queued', 'queued_at' => time(),
             ];
+            Queue::add($user, 'restore', $id, true);
         });
-        Sys::spawn([PHP_BINARY, Engine::path(), 'restore', $user, $id]);
+        Queue::kick();
         return [
             'id' => $id,
-            'message' => $mode === 'download'
-                ? 'Copying the backup into your home folder. This can take a while for large backups.'
-                : 'Restore started. This can take from a few minutes to a few hours, depending on the size of the backup.',
+            'message' => self::queuedText($user, 'restore', $id, $mode === 'download' ? 'Copy to your home folder' : 'Restore'),
         ];
+    }
+
+    /** "Backup started" or "Backup is waiting in line: N tasks ahead". */
+    private static function queuedText(string $user, string $kind, string $ref, string $what): string
+    {
+        $pos = Queue::position($user, $kind, $ref);
+        $long = ' It can take from a few minutes to a few hours, depending on the size.';
+        if ($pos === null || $pos['running'] || $pos['ahead'] === 0) {
+            return "$what started." . $long;
+        }
+        $n = $pos['ahead'];
+        return "$what is waiting in line: the server runs a few backups and restores at a time to stay fast for every website, and $n " . ($n === 1 ? 'task is' : 'tasks are') . ' ahead of yours. It starts by itself.';
+    }
+
+    // ---------------------------------------------------------------- queue
+
+    private static function queueCancel(string $user, array $p): array
+    {
+        $kind = Validate::enum($p['kind'] ?? null, Queue::KINDS, 'task');
+        if ($kind === 'backup') {
+            $ref = Validate::id($p['id'] ?? null, 'job');
+        } else {
+            $ref = Validate::id($p['id'] ?? null, 'restore');
+            $cur = Store::read($user)['restore'];
+            if (!is_array($cur) || ($cur['id'] ?? '') !== $ref) {
+                throw new UserError('This restore is not waiting any more.');
+            }
+        }
+        if (!Queue::cancel($user, $kind, $ref)) {
+            throw new UserError($kind === 'backup' ? 'This backup has already started (or finished), so it can no longer be cancelled.' : 'This restore has already started (or finished), so it can no longer be cancelled.');
+        }
+        if ($kind === 'restore') {
+            Store::update($user, static function (array &$doc) use ($ref): void {
+                if (is_array($doc['restore']) && ($doc['restore']['id'] ?? '') === $ref) {
+                    $doc['restore']['state'] = '';
+                    $doc['restore']['status'] = 'cancelled';
+                    $doc['restore']['message'] = 'Cancelled before it started. Nothing was changed.';
+                    $doc['restore']['finished'] = time();
+                    // A cancelled restore does not count towards the daily limit.
+                    array_pop($doc['restore_runs']);
+                }
+            });
+            return ['message' => 'Restore cancelled. Nothing was changed.'];
+        }
+        return ['message' => 'Backup cancelled. It will run again at its next scheduled time.'];
+    }
+
+    // ---------------------------------------------------------------- notes and locks
+
+    public const NOTE_MAX = 300;
+
+    /**
+     * Note and lock of one backup in the Restore tab. A locked backup is never deleted by a job's
+     * retention (and does not count towards "keep the last N"). Only the customer sets these.
+     */
+    private static function backupMark(string $user, array $p): array
+    {
+        $destId = Validate::id($p['dest_id'] ?? null, 'destination');
+        $fileId = $p['file_id'] ?? null;
+        if (!is_string($fileId) || $fileId === '' || strlen($fileId) > 1024) {
+            throw new UserError('Please choose a backup.');
+        }
+        $note = null;
+        if (array_key_exists('note', $p)) {
+            $note = $p['note'];
+            if (!is_string($note) || !preg_match('//u', $note)) {
+                throw new UserError('The note contains characters that cannot be saved.');
+            }
+            // One line of plain text: control characters (and newlines) become spaces.
+            $note = trim((string) preg_replace('/[\x00-\x1F\x7F\x{2028}\x{2029}\x{202A}-\x{202E}\x{2066}-\x{2069}]+/u', ' ', $note));
+            if (preg_match_all('/./su', $note) > self::NOTE_MAX) {
+                throw new UserError('Please keep the note under ' . self::NOTE_MAX . ' characters.');
+            }
+        }
+        $locked = array_key_exists('locked', $p) ? Validate::bool($p['locked']) : null;
+        if ($note === null && $locked === null) {
+            throw new UserError('Nothing to change.');
+        }
+        $mark = Store::update($user, static function (array &$doc) use ($destId, $fileId, $note, $locked): array {
+            if (!isset($doc['destinations'][$destId])) {
+                throw new UserError('Destination not found.');
+            }
+            // Only a backup on the (last read) list of this storage.
+            $name = null;
+            foreach ((array) ($doc['catalog'][$destId]['files'] ?? []) as $f) {
+                if (($f['id'] ?? null) === $fileId) {
+                    $name = (string) $f['name'];
+                }
+            }
+            if ($name === null) {
+                throw new UserError('This backup is no longer in the storage. Please refresh the list.');
+            }
+            $m = is_array($doc['marks'][$destId][$name] ?? null) ? $doc['marks'][$destId][$name] : ['note' => '', 'locked' => false];
+            if ($note !== null) {
+                $m['note'] = $note;
+            }
+            if ($locked !== null) {
+                $m['locked'] = $locked;
+            }
+            if ($m['note'] === '' && !$m['locked']) {
+                unset($doc['marks'][$destId][$name]);
+            } else {
+                $m['t'] = time();
+                $doc['marks'][$destId][$name] = $m;
+            }
+            return $m;
+        });
+        if ($locked === true) {
+            $msg = 'Backup locked. It will not be deleted when old backups are cleaned up.';
+        } elseif ($locked === false) {
+            $msg = 'Backup unlocked. It can be removed again when old backups are cleaned up.';
+        } else {
+            $msg = $mark['note'] === '' ? 'Note removed.' : 'Note saved.';
+        }
+        return ['message' => $msg, 'note' => (string) $mark['note'], 'locked' => (bool) $mark['locked']];
     }
 }

@@ -33,6 +33,8 @@
         logo: '<svg viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#1a5fd0"/><path fill="#fff" d="M35 34H15a7 7 0 0 1-.8-14A10 10 0 0 1 33.3 18 8 8 0 0 1 35 34z"/><path d="M24 31v-9m-4 4 4-4 4 4" stroke="#1a5fd0" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
         lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+        unlock: '<svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 7.7-1.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+        note: '<svg viewBox="0 0 24 24"><path d="M4 20h4l10.5-10.5a2.1 2.1 0 0 0-3-3L5 17v3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M13.5 8.5l2 2" stroke="currentColor" stroke-width="2"/></svg>',
         clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
         restore: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 4v4h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
@@ -344,6 +346,16 @@
         return el('div', { class: 'gcb-panel-head' }, el('div', {}, el('h3', { text: title }), el('p', { class: 'gcb-muted', text: text })), action);
     }
 
+    function waitText(ahead) {
+        return ahead > 0 ? 'Waiting in line \u00b7 ' + ahead + ' ahead' : 'Starting\u2026';
+    }
+
+    function cancelQueued(kind, id, label) {
+        confirmBox('Cancel this ' + (kind === 'backup' ? 'backup' : 'restore') + '?', label + ' has not started yet. ' + (kind === 'backup' ? 'It will run again at its next scheduled time.' : 'Nothing will be changed.'), 'Yes, cancel it', 'danger', function () {
+            return api('queue_cancel', { kind: kind, id: id }).then(function (r) { toast(r.message); load(); });
+        });
+    }
+
     function renderJobs() {
         var add = btn('New backup job', 'primary', function () { jobForm(null); });
         add.insertBefore(icon('plus'), add.firstChild);
@@ -360,7 +372,7 @@
         }
         frag.appendChild(el('div', { class: 'gcb-list' }, S.jobs.map(function (j) {
             var d = destById(j.destination_id);
-            var state = j.state === 'running' ? statusPill('running', 'Running now') : j.state === 'queued' ? statusPill('queued', 'Starting\u2026') :
+            var state = j.state === 'running' ? statusPill('running', 'Running now') : j.state === 'queued' ? statusPill('queued', waitText(j.ahead)) :
                 j.last_status ? statusPill(j.last_status, j.last_status === 'success' ? 'Last run OK' : j.last_status === 'warning' ? 'Warning' : 'Last run failed') : statusPill('idle', 'Not run yet');
             return el('div', { class: 'gcb-row' },
                 el('span', { class: 'gcb-icobox gcb-icobox-sm' }, icon(d ? kindOf(d) : 'logo')),
@@ -372,7 +384,8 @@
                         j.next_run_text ? (j.last_run_text ? ' \u00b7 ' : '') + 'Next run: ' + j.next_run_text : ''),
                     j.last_message && j.last_status !== 'success' ? el('div', { class: 'gcb-row-msg', text: j.last_message }) : null),
                 el('div', { class: 'gcb-row-actions' },
-                    btn('Run now', 'primary', function () { runJob(j); }, { disabled: !!j.state }),
+                    j.state === 'queued' ? btn('Cancel', '', function () { cancelQueued('backup', j.id, '"' + j.label + '"'); })
+                        : btn('Run now', 'primary', function () { runJob(j); }, { disabled: !!j.state }),
                     btn('Edit', '', function () { jobForm(j); }),
                     btn('Delete', 'danger', function () { deleteJob(j); }, { disabled: j.state === 'running' })));
         })));
@@ -445,11 +458,16 @@
         if (!r) { return null; }
         var what = (r.mode === 'download' ? 'Copying ' : 'Restoring ') + r.name;
         if (r.state) {
+            var queued = r.state === 'queued';
             return el('div', { class: 'gcb-banner gcb-banner-run' }, el('span', { class: 'gcb-spin' }),
-                el('div', {}, el('strong', { text: what + (r.state === 'queued' ? ' (starting\u2026)' : '\u2026') }),
-                    el('span', { text: 'From ' + r.dest_label + '. You can leave this page; we will e-mail you when it is done.' })));
+                el('div', { class: 'gcb-banner-main' }, el('strong', { text: what + (queued ? ' (' + waitText(r.ahead).toLowerCase() + ')' : '\u2026') }),
+                    el('span', { text: 'From ' + r.dest_label + '. ' + (queued && r.ahead > 0 ? 'The server runs ' + S.limits.max_parallel + ' backups and restores at a time so every website stays fast; yours starts by itself. ' : '') + 'You can leave this page; we will e-mail you when it is done.' })),
+                queued ? btn('Cancel', '', function () { cancelQueued('restore', r.id, r.name); }) : null);
         }
         if (!r.status) { return null; }
+        if (r.status === 'cancelled') {
+            return el('div', { class: 'gcb-banner gcb-banner-idle' }, el('div', {}, el('strong', { text: 'Last restore cancelled' + (r.finished_text ? ' \u00b7 ' + r.finished_text : '') }), el('span', { text: r.message })));
+        }
         var kind = r.status === 'success' ? 'ok' : r.status === 'warning' ? 'warn' : 'bad';
         return el('div', { class: 'gcb-banner gcb-banner-' + kind },
             el('div', {}, el('strong', { text: (r.status === 'success' ? 'Last restore finished' : r.status === 'warning' ? 'Last restore finished with problems' : 'Last restore failed') + (r.finished_text ? ' \u00b7 ' + r.finished_text : '') }),
@@ -496,17 +514,26 @@
                 body.appendChild(el('div', { class: 'gcb-table-wrap' }, el('table', { class: 'gcb-table gcb-restore-table' },
                     el('thead', {}, el('tr', {}, el('th', { text: 'Backup' }), el('th', { text: 'Date' }), el('th', { text: 'Size' }), el('th', { class: 'gcb-right', text: 'Actions' }))),
                     el('tbody', {}, data.files.map(function (f) {
-                        return el('tr', {},
-                            el('td', {}, el('strong', { class: 'gcb-block', text: f.type_text }), el('span', { class: 'gcb-mono gcb-muted', text: f.name })),
+                        return el('tr', { class: f.locked ? 'gcb-locked' : null },
+                            el('td', {},
+                                el('div', { class: 'gcb-row-title' }, el('strong', { text: f.type_text }),
+                                    f.locked ? el('span', { class: 'gcb-pill gcb-pill-lock', title: 'Kept when old backups are cleaned up' }, icon('lock'), 'Locked') : null),
+                                el('span', { class: 'gcb-mono gcb-muted gcb-block', text: f.name }),
+                                f.note ? el('span', { class: 'gcb-file-note' }, icon('note'), el('span', { text: f.note })) : null),
                             el('td', { class: 'gcb-nowrap', text: f.time_text }),
                             el('td', { class: 'gcb-nowrap', text: f.size_text || '\u2013' }),
                             el('td', { class: 'gcb-right' }, el('div', { class: 'gcb-row-actions' },
                                 iconBtn('Restore', 'restore', 'primary', function () { restoreForm(d, f); }, { disabled: busyRestore, title: busyRestore ? 'A restore is running' : null }),
-                                iconBtn('Copy to home folder', 'download', '', function () { copyToHome(d, f); }, { disabled: busyRestore }))));
+                                iconBtn('Copy to home folder', 'download', '', function () { copyToHome(d, f); }, { disabled: busyRestore }),
+                                iconBtn(f.locked ? 'Unlock' : 'Lock', f.locked ? 'unlock' : 'lock', '', function (e) { toggleLock(d, f, e.currentTarget, data); },
+                                    { title: f.locked ? 'Allow this backup to be removed when old backups are cleaned up' : 'Keep this backup: it will never be removed when old backups are cleaned up', 'aria-label': f.locked ? 'Unlock backup' : 'Lock backup' }),
+                                iconBtn(f.note ? 'Edit note' : 'Add note', 'note', '', function () { noteForm(d, f, data); }, { title: f.note ? 'Edit note' : 'Add a note', 'aria-label': f.note ? 'Edit note' : 'Add note' }))));
                     })))));
             }
             body.appendChild(el('p', { class: 'gcb-foot', text: (loading ? 'Checking the storage\u2026 ' : '') + (data.scanned_text ? 'Last checked: ' + data.scanned_text + '.' : '') }));
         }
+
+        redrawList = function (data) { if (body.isConnected) { draw(data, false); } };
 
         function loadList(force) {
             var id = restoreDest;
@@ -522,6 +549,39 @@
         // Read the storage when the tab is opened; automatic page refreshes reuse the last list.
         loadList(!restoreCache[restoreDest]);
         return wrap;
+    }
+
+    var redrawList = function () {};
+
+    function toggleLock(d, f, b, data) {
+        busy(b, true, f.locked ? 'Unlocking\u2026' : 'Locking\u2026');
+        api('backup_mark', { dest_id: d.id, file_id: f.id, locked: !f.locked }).then(function (r) {
+            f.locked = r.locked;
+            toast(r.message);
+            redrawList(data);
+        }).catch(function (err) { busy(b, false); toast(err.message, 'error'); });
+    }
+
+    function noteForm(d, f, data) {
+        var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary', text: 'Save note' });
+        var form = el('form', { class: 'gcb-form', novalidate: true },
+            el('p', { class: 'gcb-mono gcb-muted', text: f.name }),
+            field('Note', input('note', f.note, { maxlength: S.limits.note_length || 300, placeholder: 'For example: before the theme update', spellcheck: 'true' }), 'Only you see this note. It is kept on this server, not in the storage.'),
+            el('div', { class: 'gcb-form-actions' },
+                f.note ? btn('Remove note', 'danger', function () { save(''); }) : null,
+                btn('Cancel', '', function () { dlg.close(); }), b));
+        var dlg = modal('Backup note', form);
+        function save(text) {
+            return api('backup_mark', { dest_id: d.id, file_id: f.id, note: text }).then(function (r) {
+                f.note = r.note;
+                dlg.close();
+                toast(r.message);
+                redrawList(data);
+            });
+        }
+        submitForm(form, b, 'Saving\u2026', function (v) { return save(v.note || ''); });
+        var inp = form.querySelector('input[name=note]');
+        inp.focus();
     }
 
     function restoreForm(d, f) {

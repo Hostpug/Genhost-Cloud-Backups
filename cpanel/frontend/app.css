@@ -238,3 +238,12 @@
     .gcb-panel-head { flex-direction: column; }
     .gcb-welcome-top { flex-direction: column; align-items: flex-start; }
 }
+
+/* queue, notes and locks */
+.gcb-banner-main { flex: 1; }
+.gcb-banner-idle { background: #f4f6f9; border-color: #dfe3ea; }
+.gcb-pill-lock { display: inline-flex; align-items: center; gap: 4px; background: #fff1d6; color: #7a4b00; }
+.gcb-pill-lock .gcb-ico { width: 12px; height: 12px; }
+.gcb-file-note { display: flex; align-items: flex-start; gap: 6px; margin-top: 5px; font-size: 13px; color: #374151; background: #f6f8fb; border-radius: 6px; padding: 5px 8px; overflow-wrap: anywhere; }
+.gcb-file-note .gcb-ico { width: 14px; height: 14px; flex: none; margin-top: 2px; color: #6b7280; }
+.gcb-restore-table tr.gcb-locked td { background: #fffcf3; }

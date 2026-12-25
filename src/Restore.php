@@ -47,6 +47,7 @@ final class Restore
         try {
             self::runLocked($user, $id);
         } finally {
+            Queue::forget($user, 'restore', $id);
             flock($userLock, LOCK_UN);
             fclose($userLock);
             flock($lock, LOCK_UN);

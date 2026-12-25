@@ -62,6 +62,7 @@ final class Runner
         try {
             self::runLocked($user, $jobId, $manual);
         } finally {
+            Queue::forget($user, 'backup', $jobId);
             flock($userLock, LOCK_UN);
             fclose($userLock);
             flock($jobLock, LOCK_UN);
@@ -226,6 +227,17 @@ final class Runner
                     $mine[] = ['id' => $f['id'], 'name' => $f['name'], 't' => $dt ? $dt->getTimestamp() : 0];
                 }
             }
+            // Backups the customer locked are never deleted and do not count towards $keep.
+            // Read just before deleting, so a lock set during the backup is respected.
+            $locked = [];
+            if ($destId !== '') {
+                foreach ((array) (Store::read($user)['marks'][$destId] ?? []) as $name => $m) {
+                    if (is_array($m) && !empty($m['locked'])) {
+                        $locked[(string) $name] = true;
+                    }
+                }
+            }
+            $mine = array_values(array_filter($mine, static fn ($f) => !isset($locked[$f['name']])));
             usort($mine, static fn ($a, $b) => $b['t'] <=> $a['t']);
             foreach (array_slice($mine, max(1, $keep)) as $old) {
                 $dest->delete($old['id']);

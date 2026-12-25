@@ -95,8 +95,12 @@ final class Catalog
             if ($files === null) {
                 return;
             }
-            // A backup deleted in the storage no longer counts towards a job's retention.
+            // A backup deleted in the storage no longer counts towards a job's retention,
+            // and its note and lock go with it.
             $have = array_flip($present);
+            if (is_array($doc['marks'][$destId] ?? null)) {
+                $doc['marks'][$destId] = array_filter($doc['marks'][$destId], static fn ($m, $name) => isset($have[$name]), ARRAY_FILTER_USE_BOTH);
+            }
             foreach ($doc['jobs'] as $jid => $job) {
                 if (!is_array($job['uploads'] ?? null)) {
                     continue;

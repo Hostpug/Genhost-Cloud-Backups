@@ -22,7 +22,7 @@ final class Config
             'max_destinations' => 5,
             'max_jobs' => 5,
             'max_retention' => 30,
-            'max_parallel' => 1,
+            'max_parallel' => 3,
             'manual_runs_per_day' => 3,
             'restores_per_day' => 5,
             'staging_dir' => '/home/.genhost-cloudbackup',

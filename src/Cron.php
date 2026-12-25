@@ -4,9 +4,9 @@ declare(strict_types=1);
 namespace GenHost\CloudBackup;
 
 /**
- * Runs every 5 minutes from /etc/cron.d. If any job is due it makes sure up to max_parallel
- * workers are running; each worker takes the oldest due job, runs it, and repeats until none
- * are left. So 500 jobs at 02:00 never mean 500 processes, just max_parallel.
+ * Runs every 5 minutes from /etc/cron.d. Due jobs are put on the server-wide Queue, and up to
+ * max_parallel workers take tasks from it one after another (backups, restores, copies). So 500
+ * jobs at 02:00 never mean 500 processes, just max_parallel.
  */
 final class Cron
 {
@@ -27,11 +27,13 @@ final class Cron
                 }
             }
             Fs::writeAtomic(Paths::data() . '/missing.json', json_encode($missing));
-            if (self::findDue($now) !== null) {
-                for ($i = 1, $max = max(1, Config::int('max_parallel')); $i <= $max; $i++) {
-                    if (!self::workerBusy($i)) {
-                        Sys::spawn([$php, $engine, 'worker', (string) $i]);
-                    }
+            Queue::dropStale();
+            self::enqueueDue($now);
+            $waiting = Queue::waiting();
+            for ($i = 1, $max = max(1, Config::int('max_parallel')); $i <= $max && $waiting > 0; $i++) {
+                if (!self::workerBusy($i)) {
+                    Sys::spawn([$php, $engine, 'worker', (string) $i]);
+                    $waiting--;
                 }
             }
             OAuth::cleanup();
@@ -47,7 +49,7 @@ final class Cron
         }
     }
 
-    private static function workerBusy(int $n): bool
+    public static function workerBusy(int $n): bool
     {
         $fh = Fs::lockHandle('worker-' . $n);
         $free = flock($fh, LOCK_EX | LOCK_NB);
@@ -58,29 +60,47 @@ final class Cron
         return !$free;
     }
 
-    /** A worker: runs due jobs one after another until none are left (at most 23 hours). */
+    /**
+     * A worker: takes tasks from the queue one after another until none are left (at most 23 hours).
+     * Holding the worker-N lock is what makes it count as one of the max_parallel slots.
+     */
     public static function worker(int $n): void
     {
-        $lock = Fs::lockHandle('worker-' . $n);
-        if (!flock($lock, LOCK_EX | LOCK_NB)) {
-            fclose($lock);
-            return;
-        }
-        try {
-            $end = time() + 23 * 3600;
-            while (time() < $end && ($next = self::claimNext()) !== null) {
-                Runner::run($next[0], $next[1], false);
+        $n = max(1, min($n, max(1, Config::int('max_parallel'))));
+        $end = time() + 23 * 3600;
+        do {
+            $lock = Fs::lockHandle('worker-' . $n);
+            if (!flock($lock, LOCK_EX | LOCK_NB)) {
+                fclose($lock);
+                return;
             }
-        } finally {
-            flock($lock, LOCK_UN);
-            fclose($lock);
-        }
+            try {
+                Queue::dropStale($n);
+                while (time() < $end && ($task = Queue::take($n)) !== null) {
+                    try {
+                        if ($task['kind'] === 'restore') {
+                            Restore::run($task['user'], $task['ref']);
+                        } else {
+                            Runner::run($task['user'], $task['ref'], $task['manual']);
+                        }
+                    } catch (\Throwable $e) {
+                        Log::internal($e, "worker $n {$task['kind']} {$task['user']}/{$task['ref']}");
+                    } finally {
+                        Queue::forget($task['user'], $task['kind'], $task['ref']);
+                    }
+                }
+            } finally {
+                flock($lock, LOCK_UN);
+                fclose($lock);
+            }
+            // A task added while this worker was finishing saw it as busy and did not start a new
+            // one: look once more after letting go of the lock.
+        } while (time() < $end && Queue::waiting() > 0);
     }
 
-    /** @return array{0:string,1:string,2:int}|null the due job with the oldest next_run */
-    private static function findDue(int $now): ?array
+    /** Put every due job on the queue. next_run moves forward at once, so a job is queued once per run. */
+    public static function enqueueDue(int $now): void
     {
-        $best = null;
         foreach (Store::users() as $user) {
             if (!Sys::userExists($user)) {
                 continue;
@@ -93,49 +113,23 @@ final class Cron
             }
             foreach ($doc['jobs'] as $id => $job) {
                 $at = (int) ($job['next_run'] ?? 0);
-                if (!empty($job['enabled']) && $at > 0 && $at <= $now && ($best === null || $at < $best[2]) && !Runner::isRunning($user, (string) $id)) {
-                    $best = [$user, (string) $id, $at];
+                if (empty($job['enabled']) || $at <= 0 || $at > $now) {
+                    continue;
                 }
-            }
-        }
-        return $best;
-    }
-
-    /**
-     * Take the next due job. next_run moves forward at once, so a failing job cannot be
-     * picked again until its next scheduled time, and two workers never take the same job.
-     * @return array{0:string,1:string}|null
-     */
-    public static function claimNext(): ?array
-    {
-        $lock = Fs::lockHandle('claim');
-        flock($lock, LOCK_EX);
-        try {
-            for ($tries = 0; $tries < 20; $tries++) {
-                $now = time();
-                $due = self::findDue($now);
-                if ($due === null) {
-                    return null;
-                }
-                [$user, $id] = $due;
+                $id = (string) $id;
                 $claimed = Store::update($user, static function (array &$doc) use ($id, $now): bool {
                     $job = $doc['jobs'][$id] ?? null;
                     if (!is_array($job) || empty($job['enabled']) || (int) ($job['next_run'] ?? 0) > $now || (int) ($job['next_run'] ?? 0) <= 0) {
                         return false;
                     }
                     $doc['jobs'][$id]['next_run'] = Schedule::next($job['schedule'], $now);
-                    $doc['jobs'][$id]['state'] = 'queued';
-                    $doc['jobs'][$id]['queued_at'] = $now;
                     return true;
                 });
-                if ($claimed) {
-                    return [$user, $id];
+                // Already waiting or running (a long backup)? Then this run is skipped, not doubled.
+                if ($claimed && !Runner::isRunning($user, $id) && !Queue::add($user, 'backup', $id, false)) {
+                    Log::info("cron: $user/$id is still waiting from its last run; not queued twice");
                 }
             }
-            return null;
-        } finally {
-            flock($lock, LOCK_UN);
-            fclose($lock);
         }
     }
 
@@ -156,6 +150,7 @@ final class Cron
         }
         if ($now - $since > 7 * 86400) {
             Store::remove($user);
+            Queue::forgetUser($user);
             unset($missing[$user]);
             Log::info("Removed the settings of $user: the cPanel account has been gone for 7 days.");
         }

@@ -13,6 +13,7 @@ use GenHost\CloudBackup\Engine;
 use GenHost\CloudBackup\Factory;
 use GenHost\CloudBackup\Log;
 use GenHost\CloudBackup\Net;
+use GenHost\CloudBackup\Queue;
 use GenHost\CloudBackup\OAuth;
 use GenHost\CloudBackup\Runner;
 use GenHost\CloudBackup\Schedule;
@@ -239,6 +240,63 @@ check('log redacts bearer tokens', strpos(Log::redact('Authorization: Bearer abc
 check('log is one line', strpos(Log::redact("a\nb"), "\n") === false);
 
 echo "\nEnd-to-end tests (fake cloud on :$portCloud, relay on :$portRelay)\n";
+// --- queue order and limits
+@unlink("$T/data/queue.json");
+Queue::add('alice', 'backup', 'sched1', false);
+Queue::add('bob', 'backup', 'man1', true);
+Queue::add('carol', 'restore', 'r1', true);
+Queue::add('alice', 'restore', 'r2', true);
+check('the same task is not queued twice', Queue::add('alice', 'backup', 'sched1', false) === false);
+check('position counts the tasks that start first', Queue::position('alice', 'backup', 'sched1') === ['running' => false, 'ahead' => 3]);
+$t1 = Queue::take(1);
+$t2 = Queue::take(2);
+$t3 = Queue::take(3);
+check('restores go first, oldest first', $t1['user'] === 'carol' && $t2['user'] === 'alice' && $t2['kind'] === 'restore', json_encode([$t1, $t2]));
+check('then backups started by hand, then scheduled ones', $t3['user'] === 'bob' && $t3['ref'] === 'man1', json_encode($t3));
+check('never two tasks of the same account at once', Queue::take(4) === null && Queue::position('alice', 'backup', 'sched1') === ['running' => false, 'ahead' => 0]);
+check('a task that has started cannot be cancelled', Queue::cancel('bob', 'backup', 'man1') === false);
+$held = \GenHost\CloudBackup\Fs::lockHandle('worker-2');
+flock($held, LOCK_EX);
+Queue::dropStale();
+check('tasks of workers that are gone are dropped, a live worker\'s task stays', !Queue::has('carol', 'restore') && Queue::has('alice', 'restore', 'r2') && !Queue::has('bob', 'backup'));
+flock($held, LOCK_UN);
+fclose($held);
+Queue::forget('alice', 'restore', 'r2');
+check('the account\'s next task can start once the other one finished', (Queue::take(1)['ref'] ?? '') === 'sched1');
+Queue::forgetUser('alice');
+check('forgetUser keeps a running task (it removes itself when done)', Queue::has('alice', 'backup', 'sched1'));
+Queue::forget('alice', 'backup', 'sched1');
+check('queue empty', Queue::waiting() === 0 && json_decode((string) file_get_contents("$T/data/queue.json"), true) === []);
+
+// --- retention never deletes a locked backup (in-memory storage)
+$memDest = new class implements \GenHost\CloudBackup\Dest\Destination {
+    public array $files = [];
+    public function test(): string { return 'ok'; }
+    public function upload(string $localPath, string $remoteName): void { $this->files[$remoteName] = true; }
+    public function listFiles(): array { return array_map(static fn ($n) => ['id' => $n, 'name' => $n], array_keys($this->files)); }
+    public function download(string $id, string $localPath): void {}
+    public function delete(string $id): void { unset($this->files[$id]); }
+};
+$ups = [];
+foreach ([1, 2, 3, 4, 5] as $d) {
+    $n = "backup-12.$d.2026_02-00-00_alice.tar.gz";
+    $memDest->files[$n] = true;
+    $ups[] = ['name' => $n, 't' => 1765000000 + $d * 86400, 'dest' => 'memdest'];
+}
+$memDest->files['backup-1.1.2026_00-00-00_alice.tar.gz'] = true; // the customer's own file: not on the job's list
+Store::update('alice', function (array &$d) {
+    $d['marks']['memdest']['backup-12.1.2026_02-00-00_alice.tar.gz'] = ['note' => 'keep', 'locked' => true];
+    $d['marks']['memdest']['backup-12.2.2026_02-00-00_alice.tar.gz'] = ['note' => 'only a note', 'locked' => false];
+});
+[$del, $perr] = Runner::prune($memDest, 'alice', str_repeat('b', 16), 2, $ups, 'memdest');
+$left = array_keys($memDest->files);
+sort($left);
+check('retention keeps the locked backup plus the newest 2 others', $del === 2 && $perr === '' && $left === ['backup-1.1.2026_00-00-00_alice.tar.gz', 'backup-12.1.2026_02-00-00_alice.tar.gz', 'backup-12.4.2026_02-00-00_alice.tar.gz', 'backup-12.5.2026_02-00-00_alice.tar.gz'], json_encode($left));
+Store::update('alice', function (array &$d) { $d['marks']['memdest']['backup-12.1.2026_02-00-00_alice.tar.gz']['locked'] = false; });
+Runner::prune($memDest, 'alice', str_repeat('b', 16), 2, $ups, 'memdest');
+check('an unlocked backup is cleaned up as usual', !isset($memDest->files['backup-12.1.2026_02-00-00_alice.tar.gz']) && count($memDest->files) === 3);
+Store::update('alice', function (array &$d) { unset($d['marks']['memdest']); });
+
 $cloud = startServer(__DIR__, $portCloud, __DIR__ . '/fake_cloud.php');
 $relay = startServer(dirname(__DIR__) . '/relay', $portRelay, null);
 // Stop the test servers even when the run dies (time limit, fatal error), so none are left running.
@@ -380,7 +438,8 @@ try {
 
     // --- restore: files into a new folder + databases
     $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'restore', 'files' => true, 'databases' => true, 'target' => 'new', 'confirm' => true]);
-    check('a second restore cannot start while one is waiting', throws(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'download']), 'already waiting'));
+    $err = errorOf(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'download']));
+    check('a second restore cannot start while one is waiting', stripos($err, 'already waiting') !== false, $err);
     Restore::run('alice', $rs['id']);
     $rd = Store::read('alice')['restore'];
     $restored = glob("$T/home/alice/cloudbackup-restores/restore-*/public_html/index.html");
@@ -407,10 +466,20 @@ try {
     \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/hd.tar.gz", '-C', "$T/build/hd", '.']);
     $hdName = 'homedir-alice-2026-12-21_02-00-00.tar.gz';
     copy("$T/build/hd.tar.gz", "$T/fake/s3/" . rawurlencode("site/$hdName"));
-    check('home folder restore to the original place needs confirmation', throws(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$hdName", 'mode' => 'restore', 'target' => 'original']), 'confirm'));
+    $err = errorOf(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$hdName", 'mode' => 'restore', 'target' => 'original']));
+    check('home folder restore to the original place needs confirmation', stripos($err, 'confirm') !== false, $err);
     $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$hdName", 'mode' => 'restore', 'target' => 'original', 'confirm' => true]);
     Restore::run('alice', $rs['id']);
     check('home folder backup restored to the original place', (string) @file_get_contents("$T/home/alice/public_html/home.txt") === 'home restore', json_encode(Store::read('alice')['restore']));
+    $before = count(Store::read('alice')['restore_runs']);
+    $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'download']);
+    check('a restore goes on the queue and the page shows it waiting', Queue::has('alice', 'restore', $rs['id']) && api('alice', 'status')['restore']['state'] === 'queued');
+    $c = api('alice', 'queue_cancel', ['kind' => 'restore', 'id' => $rs['id']]);
+    $st = api('alice', 'status')['restore'];
+    check('a waiting restore can be cancelled, and it does not count towards the daily limit', !Queue::has('alice', 'restore') && $st['status'] === 'cancelled' && $st['state'] === '' && count(Store::read('alice')['restore_runs']) === $before, json_encode($st));
+    check('an old restore id cannot be cancelled', throws(fn () => api('alice', 'queue_cancel', ['kind' => 'restore', 'id' => str_repeat('a', 16)]), 'not waiting'));
+    Store::update('alice', function (array &$d) { $d['restore']['state'] = 'running'; });
+    check('a restore that never finished (server restart) shows as interrupted', api('alice', 'status')['restore']['status'] === 'failed' && strpos(api('alice', 'status')['restore']['message'], 'interrupted') !== false);
     @mkdir("$T/build/nodb/cpmove-alice/homedir/public_html", 0777, true);
     file_put_contents("$T/build/nodb/cpmove-alice/homedir/public_html/nodb.txt", 'no db site');
     \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/nodb.tar.gz", '-C', "$T/build/nodb", 'cpmove-alice']);
@@ -426,6 +495,42 @@ try {
     unlink("$T/fake/s3/" . rawurlencode('site/backup-12.20.2026_01-00-00_bob.tar.gz'));
     api('alice', 'dest_delete', ['id' => $s3id2]);
     check('deleting a storage also forgets its list', !isset(Store::read('alice')['catalog'][$s3id2]));
+
+    // --- notes and locks
+    $kept = Store::read('alice')['jobs'][$job['id']]['uploads'][0]['name'];
+    $list = api('alice', 'backups_list', ['dest_id' => $s3id, 'refresh' => true])['files'];
+    $kf = array_values(array_filter($list, static fn ($f) => $f['name'] === $kept))[0];
+    check('backups are unlocked and without a note by default', $kf['locked'] === false && $kf['note'] === '');
+    $m = api('alice', 'backup_mark', ['dest_id' => $s3id, 'file_id' => $kf['id'], 'locked' => true]);
+    check('the customer can lock a backup', $m['locked'] === true && strpos($m['message'], 'locked') !== false);
+    $m = api('alice', 'backup_mark', ['dest_id' => $s3id, 'file_id' => $kf['id'], 'note' => "  Before\n theme <b>update</b>\u{202E}x\x07 "]);
+    check('a note is saved as one line of plain text (control and direction characters removed)', strpos($m['note'], 'Before') === 0 && strpos($m['note'], '<b>update</b>') !== false && !preg_match('/[\x00-\x1F\x{202E}]/u', $m['note']) && $m['locked'] === true, json_encode($m));
+    check('a note that is too long is refused', throws(fn () => api('alice', 'backup_mark', ['dest_id' => $s3id, 'file_id' => $kf['id'], 'note' => str_repeat('a', 301)]), 'under'));
+    check('a note that is not valid UTF-8 is refused', throws(fn () => api('alice', 'backup_mark', ['dest_id' => $s3id, 'file_id' => $kf['id'], 'note' => "bad\xff"]), 'cannot be saved'));
+    check('a file that is not on the list cannot be marked', throws(fn () => api('alice', 'backup_mark', ['dest_id' => $s3id, 'file_id' => 'site/other.tar.gz', 'locked' => true]), 'no longer'));
+    check('bob cannot lock alice\'s backups', throws(fn () => api('bob', 'backup_mark', ['dest_id' => $s3id, 'file_id' => $kf['id'], 'locked' => false]), 'not found'));
+    $listed = array_values(array_filter(api('alice', 'backups_list', ['dest_id' => $s3id, 'refresh' => false])['files'], static fn ($f) => $f['name'] === $kept))[0];
+    check('the list shows the lock and the note', $listed['locked'] === true && strpos($listed['note'], 'Before') === 0);
+    sleep(1);
+    Runner::run('alice', $job['id'], false);
+    sleep(1);
+    Runner::run('alice', $job['id'], false);
+    sleep(1);
+    Runner::run('alice', $job['id'], false);
+    $objs = array_map('rawurldecode', array_map('basename', glob("$T/fake/s3/*")));
+    check('retention never deletes a locked backup, and keeps 2 others besides it', in_array("site/$kept", $objs, true) && count($ours($objs)) === 3, json_encode(array_values($ours($objs))));
+    api('alice', 'backup_mark', ['dest_id' => $s3id, 'file_id' => $kf['id'], 'locked' => false]);
+    sleep(1);
+    Runner::run('alice', $job['id'], false);
+    $objs = array_map('rawurldecode', array_map('basename', glob("$T/fake/s3/*")));
+    check('once unlocked, it is cleaned up as usual', !in_array("site/$kept", $objs, true) && count($ours($objs)) === 2, json_encode(array_values($ours($objs))));
+    check('its note went with it', !isset(Store::read('alice')['marks'][$s3id][$kept]));
+    $list = api('alice', 'backups_list', ['dest_id' => $s3id, 'refresh' => true])['files'];
+    $lf = array_values(array_filter($list, static fn ($f) => $f['name'] === Store::read('alice')['jobs'][$job['id']]['uploads'][0]['name']))[0];
+    api('alice', 'backup_mark', ['dest_id' => $s3id, 'file_id' => $lf['id'], 'locked' => true]);
+    unlink("$T/fake/s3/" . rawurlencode($lf['id']));
+    api('alice', 'backups_list', ['dest_id' => $s3id, 'refresh' => true]);
+    check('a locked backup deleted in the storage itself leaves no lock behind', !isset(Store::read('alice')['marks'][$s3id][$lf['name']]));
 
     // --- failing backup
     file_put_contents("$T/data/users/failuser.json", json_encode(Store::blank()));
@@ -456,9 +561,18 @@ try {
     $runs = 0;
     for ($i = 0; $i < 5; $i++) {
         try {
-            api('alice', 'job_run', ['id' => $job['id']]);
+            $msg = api('alice', 'job_run', ['id' => $job['id']])['message'];
             $runs++;
-            Store::update('alice', function (array &$d) use ($job) { $d['jobs'][$job['id']]['state'] = null; });
+            if ($runs === 1) {
+                check('a backup started by hand goes on the queue', Queue::has('alice', 'backup', $job['id']) && strpos($msg, 'started') !== false, $msg);
+                check('status shows it as waiting', api('alice', 'status')['jobs'][0]['state'] === 'queued');
+                check('a second click while it waits is refused', throws(fn () => api('alice', 'job_run', ['id' => $job['id']]), 'already waiting'));
+                check('bob cannot cancel alice\'s backup', throws(fn () => api('bob', 'queue_cancel', ['kind' => 'backup', 'id' => $job['id']]), 'already started'));
+                $c = api('alice', 'queue_cancel', ['kind' => 'backup', 'id' => $job['id']]);
+                check('a waiting backup can be cancelled', !Queue::has('alice', 'backup', $job['id']) && strpos($c['message'], 'cancelled') !== false);
+                check('cancelling twice says it is no longer waiting', throws(fn () => api('alice', 'queue_cancel', ['kind' => 'backup', 'id' => $job['id']]), 'already started'));
+            }
+            Queue::forget('alice', 'backup', $job['id']);
         } catch (UserError $e) {
             $last = $e->getMessage();
         }
@@ -469,10 +583,17 @@ try {
     Store::update('alice', function (array &$d) use ($job) { $d['jobs'][$job['id']]['next_run'] = time() - 10; $d['jobs'][$job['id']]['state'] = null; });
     \GenHost\CloudBackup\Cron::tick(PHP_BINARY, Engine::path());
     check('status shows a due job as waiting', api('alice', 'status')['jobs'][0]['state'] === 'queued');
-    $claim = \GenHost\CloudBackup\Cron::claimNext();
     $j = Store::read('alice')['jobs'][$job['id']];
-    check('worker claims the due job and moves next_run forward', $claim === ['alice', $job['id']] && $j['state'] === 'queued' && $j['next_run'] > time());
-    check('a claimed job is not handed out twice', \GenHost\CloudBackup\Cron::claimNext() === null);
+    check('cron puts the due job on the queue and moves next_run forward', Queue::has('alice', 'backup', $job['id']) && $j['next_run'] > time());
+    \GenHost\CloudBackup\Cron::tick(PHP_BINARY, Engine::path());
+    $q = json_decode((string) file_get_contents("$T/data/queue.json"), true);
+    check('a queued job is not queued twice', count($q) === 1, json_encode($q));
+    $claim = Queue::take(1);
+    check('a worker takes the queued job', ($claim['user'] ?? '') === 'alice' && $claim['ref'] === $job['id'] && $claim['manual'] === false);
+    check('a taken job is not handed out twice', Queue::take(2) === null);
+    check('status shows a taken job as running', api('alice', 'status')['jobs'][0]['state'] === 'running');
+    Queue::forget('alice', 'backup', $job['id']);
+
 
     // --- relay + Google Drive sign-in
     $start = api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'My Drive', 'folder' => 'GenHost Backups']);
