@@ -411,6 +411,16 @@ try {
     $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$hdName", 'mode' => 'restore', 'target' => 'original', 'confirm' => true]);
     Restore::run('alice', $rs['id']);
     check('home folder backup restored to the original place', (string) @file_get_contents("$T/home/alice/public_html/home.txt") === 'home restore', json_encode(Store::read('alice')['restore']));
+    @mkdir("$T/build/nodb/cpmove-alice/homedir/public_html", 0777, true);
+    file_put_contents("$T/build/nodb/cpmove-alice/homedir/public_html/nodb.txt", 'no db site');
+    \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/nodb.tar.gz", '-C', "$T/build/nodb", 'cpmove-alice']);
+    $nodbName = 'backup-12.22.2026_01-00-00_alice.tar.gz';
+    copy("$T/build/nodb.tar.gz", "$T/fake/s3/" . rawurlencode("site/$nodbName"));
+    $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$nodbName", 'mode' => 'restore', 'files' => true, 'databases' => true, 'target' => 'new', 'confirm' => true]);
+    Restore::run('alice', $rs['id']);
+    $rd = Store::read('alice')['restore'];
+    check('full backup of an account without databases: a success, with a note instead of a problem', $rd['status'] === 'success' && strpos($rd['message'], 'contains no databases') !== false && strpos($rd['message'], 'Problems') === false && glob("$T/home/alice/cloudbackup-restores/restore-*/public_html/nodb.txt"), json_encode($rd));
+    unlink("$T/fake/s3/" . rawurlencode("site/$nodbName"));
     unlink("$T/fake/s3/" . rawurlencode("site/$hdName"));
     unlink("$T/fake/s3/" . rawurlencode("site/$fullName"));
     unlink("$T/fake/s3/" . rawurlencode('site/backup-12.20.2026_01-00-00_bob.tar.gz'));

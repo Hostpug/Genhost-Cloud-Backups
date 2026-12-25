@@ -194,6 +194,7 @@ final class Restore
         $layout = self::layout($file['type'], $archive, $gz, $work);
         $parts = [];
         $problems = [];
+        $infos = [];
 
         if (!empty($task['files'])) {
             if ($layout['files'] === null) {
@@ -209,8 +210,12 @@ final class Restore
             }
         }
         if (!empty($task['databases'])) {
-            if (!$layout['sql']) {
-                $problems[] = 'no database dumps were found in this backup (the account may have had no databases)';
+            if (!$layout['sql'] && $file['type'] === 'full') {
+                // A full backup of an account without databases is normal: say so, but it is not a problem.
+                $infos[] = 'this backup contains no databases, so there were none to restore';
+                Log::info("restore $user: no SQL dumps in {$file['name']}; mysql entries seen: " . implode(', ', $layout['mysql_seen']));
+            } elseif (!$layout['sql']) {
+                $problems[] = 'no database dumps were found in this backup';
                 Log::warn("restore $user: no SQL dumps found in {$file['name']}; mysql entries seen: " . implode(', ', $layout['mysql_seen']));
             } else {
                 [$done, $failed, $notes] = self::restoreDatabases($user, $archive, $gz, $layout['sql'], $work);
@@ -224,9 +229,12 @@ final class Restore
             }
         }
         if (!$parts && $problems) {
-            return ['failed', 'Nothing was restored: ' . implode('; ', $problems) . '.'];
+            return ['failed', 'Nothing was restored: ' . implode('; ', array_merge($problems, $infos)) . '.'];
         }
-        $msg = 'Restored from ' . $file['name'] . ': ' . implode('; ', $parts) . '.';
+        if (!$parts && $infos) {
+            return ['success', 'Nothing needed restoring from ' . $file['name'] . ': ' . implode('; ', $infos) . '.'];
+        }
+        $msg = 'Restored from ' . $file['name'] . ': ' . implode('; ', array_merge($parts, $infos)) . '.';
         if ($problems) {
             return ['warning', $msg . ' Problems: ' . implode('; ', $problems) . '.'];
         }
