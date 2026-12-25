@@ -23,17 +23,44 @@ switch ($tool) {
         exit(0);
 
     case 'pkgacct':
-        [$user, $dir] = $args;
+        // Like cPanel: a real cpmove-USER.tar.gz (account files, mysql/ dumps, and homedir/
+        // unless --skiphomedir). FAKE_PKG_SIZE bytes of random data make it big when needed.
+        $pos = array_values(array_filter($args, static fn ($a) => strncmp($a, '--', 2) !== 0));
+        $opts = array_values(array_filter($args, static fn ($a) => strncmp($a, '--', 2) === 0));
+        [$user, $dir] = $pos;
+        file_put_contents(getenv('FAKE_DATA') . '/pkgacct.log', implode(' ', $args) . "\n", FILE_APPEND);
         if ($user === 'failuser') {
             fwrite(STDERR, "pkgacct failed\n");
             exit(1);
         }
+        $root = "$dir/cpmove-$user";
+        @mkdir("$root/mysql", 0700, true);
+        @mkdir("$root/cp", 0700, true);
+        file_put_contents("$root/cp/$user", "USER=$user\n");
+        file_put_contents("$root/mysql/{$user}_wp.sql", "CREATE TABLE t (id int);\n");
         $size = (int) (getenv('FAKE_PKG_SIZE') ?: 1048576);
-        $fh = fopen("$dir/cpmove-$user.tar.gz", 'wb');
+        $fh = fopen("$root/padding.bin", 'wb');
         for ($done = 0; $done < $size; $done += 1048576) {
             fwrite($fh, random_bytes(min(1048576, $size - $done)));
         }
         fclose($fh);
+        if (!in_array('--skiphomedir', $opts, true)) {
+            @mkdir("$root/homedir", 0700, true);
+            file_put_contents("$root/homedir/from-pkgacct.txt", 'x');
+        }
+        $tar = json_decode((string) getenv('GCB_CMD_TAR'), true) ?: ['tar'];
+        $p = proc_open(array_merge($tar, ['-czf', "$dir/cpmove-$user.tar.gz", '-C', $dir, "cpmove-$user"]), [1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $err = stream_get_contents($pipes[2]);
+        $code = proc_close($p);
+        $it = new RecursiveIteratorIterator(new RecursiveDirectoryIterator($root, FilesystemIterator::SKIP_DOTS), RecursiveIteratorIterator::CHILD_FIRST);
+        foreach ($it as $f) {
+            $f->isDir() ? rmdir($f->getPathname()) : unlink($f->getPathname());
+        }
+        rmdir($root);
+        if ($code !== 0) {
+            fwrite(STDERR, "fake pkgacct tar failed: $err\n");
+            exit(1);
+        }
         echo "pkgacct done\n";
         exit(0);
 

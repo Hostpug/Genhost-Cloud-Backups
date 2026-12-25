@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace GenHost\CloudBackup;
 
+use GenHost\CloudBackup\Dest\Bunny;
 use GenHost\CloudBackup\Dest\Destination;
 use GenHost\CloudBackup\Dest\Ftp;
 use GenHost\CloudBackup\Dest\GoogleDrive;
@@ -12,7 +13,7 @@ use GenHost\CloudBackup\Dest\S3;
 /** Turns a stored destination (secrets encrypted) into a working connector. */
 final class Factory
 {
-    public const TYPES = ['s3', 'ftp', 'gdrive', 'onedrive'];
+    public const TYPES = ['s3', 'ftp', 'gdrive', 'onedrive', 'bunny'];
 
     /** The encryption context: owner + destination + field. A ciphertext moved anywhere else will not decrypt. */
     public static function aad(string $user, string $destId, string $field): string
@@ -44,6 +45,8 @@ final class Factory
                 return new S3($s, self::secret($user, $dest, 'access_key'), self::secret($user, $dest, 'secret_key'));
             case 'ftp':
                 return new Ftp($s, self::secret($user, $dest, 'username'), self::secret($user, $dest, 'password'));
+            case 'bunny':
+                return new Bunny($s, self::secret($user, $dest, 'password'));
             case 'gdrive':
                 return new GoogleDrive($s, self::secret($user, $dest, 'refresh_token'), self::persister($user, (string) $dest['id']));
             case 'onedrive':

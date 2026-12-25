@@ -173,6 +173,57 @@ if (strncmp($path, '/testbucket', 11) === 0) {
     out(400, '<Error><Code>NotImplemented</Code><Message>x</Message></Error>');
 }
 
+// ------------------------------------------------------------------ Bunny Storage (/bunny/ZONE/path)
+if (strncmp($path, '/bunny/', 7) === 0) {
+    if (($headers['accesskey'] ?? '') !== 'bunny-zone-pass-1234') {
+        out(401, ['HttpCode' => 401, 'Message' => 'Unauthorized']);
+    }
+    $rest = substr($path, 7);
+    $parts = array_map('rawurldecode', explode('/', $rest));
+    if (array_shift($parts) !== 'gcbzone') {
+        out(401, ['HttpCode' => 401, 'Message' => 'Unauthorized']);
+    }
+    $dirReq = substr($rest, -1) === '/';
+    $key = implode('/', array_filter($parts, static fn ($x) => $x !== ''));
+    $store = "$DATA/bunny";
+    @mkdir($store, 0777, true);
+    if ($method === 'GET' && $dirReq) {
+        $list = [];
+        foreach (glob("$store/*") ?: [] as $f) {
+            $name = rawurldecode(basename($f));
+            if ($key === '' ? strpos($name, '/') === false : (strncmp($name, $key . '/', strlen($key) + 1) === 0 && strpos(substr($name, strlen($key) + 1), '/') === false)) {
+                $list[] = ['ObjectName' => basename($name), 'Length' => filesize($f), 'IsDirectory' => false, 'Path' => '/gcbzone/' . ($key !== '' ? $key . '/' : '')];
+            }
+        }
+        if (!$list && !glob("$store/*")) {
+            out(404, ['HttpCode' => 404, 'Message' => 'Object Not Found']);
+        }
+        out(200, $list);
+    }
+    $file = $store . '/' . rawurlencode($key);
+    if ($method === 'PUT') {
+        $sum = $headers['checksum'] ?? '';
+        if ($sum !== '' && $sum !== strtoupper(hash('sha256', $body))) {
+            out(400, ['HttpCode' => 400, 'Message' => 'Checksum mismatch']);
+        }
+        file_put_contents($file, $body);
+        event($sum !== '' ? 'b:put-checksum' : 'b:put');
+        out(201, ['HttpCode' => 201, 'Message' => 'File uploaded.']);
+    }
+    if ($method === 'GET') {
+        is_file($file) ? out(200, (string) file_get_contents($file)) : out(404, ['HttpCode' => 404, 'Message' => 'Object Not Found']);
+    }
+    if ($method === 'DELETE') {
+        if (!is_file($file)) {
+            out(404, ['HttpCode' => 404, 'Message' => 'Object Not Found']);
+        }
+        unlink($file);
+        event('b:delete');
+        out(200, ['HttpCode' => 200, 'Message' => 'File deleted successfuly.']);
+    }
+    out(405);
+}
+
 // ------------------------------------------------------------------ Google Drive
 if (strncmp($path, '/google/', 8) === 0) {
     if ($method === 'PUT' && preg_match('#^/google/session/(\w+)$#', $path, $m)) {

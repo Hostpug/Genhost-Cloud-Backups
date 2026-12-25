@@ -25,6 +25,13 @@ final class Config
             'max_parallel' => 3,
             'manual_runs_per_day' => 3,
             'restores_per_day' => 5,
+            // Mailboxes larger than this are left out of backups (0 = never). 5 GB.
+            'mail_skip_bytes' => 5368709120,
+            // Archive files (.zip, .tar.gz, .sql...) larger than this are left out (0 = never). 100 MB.
+            'archive_skip_bytes' => 104857600,
+            // What every backup leaves out. Replace the whole list here, or keep it and add to exclude_add.
+            'exclude' => Exclude::DEFAULTS,
+            'exclude_add' => [],
             'staging_dir' => '/home/.genhost-cloudbackup',
             'min_free_bytes' => 2147483648,
             'notify_from' => '',

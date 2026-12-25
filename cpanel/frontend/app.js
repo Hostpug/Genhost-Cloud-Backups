@@ -18,7 +18,7 @@
     var restoreDest = null;  // storage shown on the Restore tab
     var restoreCache = {};   // dest id -> last list (shown at once; the storage is read again on open or Refresh)
 
-    var KIND_NAMES = { gdrive: 'Google Drive', onedrive: 'OneDrive', s3: 'Amazon S3', ftp: 'FTP / FTPS', sftp: 'SFTP (SSH)' };
+    var KIND_NAMES = { gdrive: 'Google Drive', onedrive: 'OneDrive', s3: 'Amazon S3', bunny: 'Bunny Storage', ftp: 'FTP / FTPS', sftp: 'SFTP (SSH)' };
     var PROTO_NAMES = { ftps: 'FTPS (explicit TLS, port 21)', ftps_implicit: 'FTPS (implicit TLS, port 990)', sftp: 'SFTP (SSH, port 22)', ftp: 'FTP (not encrypted)' };
     var PROTO_PORTS = { ftps: 21, ftps_implicit: 990, sftp: 22, ftp: 21 };
     var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
@@ -30,6 +30,8 @@
         s3: '<svg viewBox="0 0 48 48"><path d="M8 13l4.5 27c.4 2.6 5.6 5 11.5 5s11.1-2.4 11.5-5L40 13z" fill="#e25444"/><path d="M24 19v26c5.9 0 11.1-2.4 11.5-5L40 13z" fill="#c7402f"/><ellipse cx="24" cy="13" rx="16" ry="6" fill="#f58536"/><ellipse cx="24" cy="13" rx="11.5" ry="3.4" fill="#8c3123"/></svg>',
         ftp: '<svg viewBox="0 0 48 48"><rect x="6" y="7" width="36" height="15" rx="3" fill="#475569"/><rect x="6" y="26" width="36" height="15" rx="3" fill="#64748b"/><circle cx="13" cy="14.5" r="2.2" fill="#4ade80"/><circle cx="13" cy="33.5" r="2.2" fill="#4ade80"/><rect x="20" y="13" width="16" height="3" rx="1.5" fill="#cbd5e1"/><rect x="20" y="32" width="16" height="3" rx="1.5" fill="#cbd5e1"/></svg>',
         sftp: '<svg viewBox="0 0 48 48"><rect x="4" y="7" width="40" height="34" rx="5" fill="#0f172a"/><circle cx="10" cy="12.5" r="1.6" fill="#f87171"/><circle cx="15" cy="12.5" r="1.6" fill="#fbbf24"/><circle cx="20" cy="12.5" r="1.6" fill="#4ade80"/><path d="M12 22l6 5-6 5" stroke="#4ade80" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><rect x="22" y="30" width="13" height="3" rx="1.5" fill="#e2e8f0"/></svg>',
+        bunny: '<svg viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="10" fill="#f97316"/><path d="M17 23c-2-6-2-13 1-14s5 6 5 12M31 23c2-6 2-13-1-14s-5 6-5 12" fill="#fff"/><ellipse cx="24" cy="30" rx="10" ry="8" fill="#fff"/><circle cx="20.5" cy="29" r="1.4" fill="#f97316"/><circle cx="27.5" cy="29" r="1.4" fill="#f97316"/></svg>',
+        shield: '<svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         logo: '<svg viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#1a5fd0"/><path fill="#fff" d="M35 34H15a7 7 0 0 1-.8-14A10 10 0 0 1 33.3 18 8 8 0 0 1 35 34z"/><path d="M24 31v-9m-4 4 4-4 4 4" stroke="#1a5fd0" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
         lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
@@ -256,6 +258,7 @@
             { kind: 'gdrive', desc: 'Sign in with your Google account', ok: c.gdrive, open: function () { oauthForm('gdrive', null); } },
             { kind: 'onedrive', desc: 'Sign in with your Microsoft account', ok: c.onedrive, open: function () { oauthForm('onedrive', null); } },
             { kind: 's3', desc: 'Also Wasabi, Backblaze B2, Cloudflare R2', ok: true, open: function () { s3Form(null); } },
+            { kind: 'bunny', desc: 'Low-cost storage in your own bunny.net account', ok: !!c.bunny_regions, open: function () { bunnyForm(null); } },
             { kind: 'ftp', desc: 'Your own FTP server, encrypted with TLS', ok: hasFtp, open: function () { ftpForm(null, 'ftp'); } },
             { kind: 'sftp', desc: 'Any server you can log in to over SSH', ok: p.indexOf('sftp') >= 0, open: function () { ftpForm(null, 'sftp'); } }
         ];
@@ -389,12 +392,49 @@
                     btn('Edit', '', function () { jobForm(j); }),
                     btn('Delete', 'danger', function () { deleteJob(j); }, { disabled: j.state === 'running' })));
         })));
+        frag.appendChild(exclusionsCard());
         return frag;
+    }
+
+    function exclusionsCard() {
+        var x = S.exclusions;
+        if (!x) { return null; }
+        var bits = ['caches, logs, Softaculous and WordPress plugin backups'];
+        if (x.archive_limit_text) { bits.push('archive files over ' + x.archive_limit_text); }
+        if (x.mine.length) { bits.push(x.mine.length + ' item' + (x.mine.length === 1 ? '' : 's') + ' of your own'); }
+        return el('div', { class: 'gcb-excl' },
+            el('div', { class: 'gcb-excl-main' },
+                el('strong', { text: 'Left out of file backups' }),
+                el('span', { class: 'gcb-muted', text: bits.join(', ') + '.' }),
+                x.mail_limit_text ? el('span', { class: x.mail_over ? 'gcb-excl-warn' : 'gcb-muted',
+                    text: x.mail_over ? 'Your mailboxes use ' + x.mail_usage_text + ' (checked ' + x.mail_checked_text + '), more than the ' + x.mail_limit_text + ' allowed for backups, so e-mail messages are not backed up. E-mail accounts, folders and filters still are.'
+                        : 'E-mail is backed up while your mailboxes stay under ' + x.mail_limit_text + (x.mail_usage_text ? ' (now ' + x.mail_usage_text + ')' : '') + '.' }) : null),
+            btn('Manage exclusions', '', exclusionsForm));
+    }
+
+    function exclusionsForm() {
+        var x = S.exclusions;
+        var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary', text: 'Save' });
+        var ta = el('textarea', { name: 'patterns', class: 'gcb-input gcb-textarea', rows: 6, spellcheck: 'false', placeholder: '/public_html/videos\n*.mp4\n/old-site' });
+        ta.value = x.mine.join('\n');
+        var form = el('form', { class: 'gcb-form', novalidate: true },
+            el('p', { class: 'gcb-muted', text: 'Files left out of full and home-folder backups. Databases are always backed up.' }),
+            el('details', { class: 'gcb-more' }, el('summary', { text: 'Always left out (' + x.admin.length + ' rules set by your host)' }),
+                el('ul', { class: 'gcb-excl-list' }, x.admin.map(function (p) { return el('li', { class: 'gcb-mono', text: p }); })),
+                x.archive_limit_text ? el('p', { class: 'gcb-muted', text: 'Also: archive files (.zip, .rar, .tar.gz, .sql and similar) larger than ' + x.archive_limit_text + '.' }) : null),
+            field('Your own exclusions (one per line, up to ' + x.max + ')', ta,
+                'Start with / for a path from your home folder (/public_html/videos). Without / it matches anywhere (*.mp4, node_modules). * and ? are wildcards.'),
+            el('div', { class: 'gcb-form-actions' }, btn('Cancel', '', function () { dlg.close(); }), b));
+        var dlg = modal('Exclusions', form);
+        submitForm(form, b, 'Saving\u2026', function (v) {
+            return api('excludes_save', { patterns: v.patterns || '' }).then(function (r) { dlg.close(); toast(r.message); load(); });
+        });
     }
 
     function destDetails(d) {
         var s = d.settings || {};
         if (d.type === 's3') { return (s.endpoint || 'Amazon S3 (' + s.region + ')') + ' \u00b7 bucket ' + s.bucket + (s.prefix ? '/' + s.prefix : '') + ' \u00b7 key ' + (d.access_key_hint || ''); }
+        if (d.type === 'bunny') { return 'zone ' + s.zone + ' \u00b7 ' + (d.region_text || s.host) + (s.folder ? ' \u00b7 folder ' + s.folder : ''); }
         if (d.type === 'ftp') { return (PROTO_NAMES[s.protocol] || s.protocol).split(' (')[0] + ' \u00b7 ' + s.username + '@' + s.host + ':' + s.port + (s.dir ? (s.dir.charAt(0) === '/' ? '' : '/~/') + s.dir : ''); }
         return (d.account ? d.account + ' \u00b7 ' : '') + 'folder "' + (s.folder || '') + '"';
     }
@@ -417,13 +457,13 @@
                 el('div', { class: 'gcb-dest-actions' },
                     btn('Test', '', function (e) { testDest(d, e.currentTarget); }),
                     oauth ? btn('Reconnect', '', function () { oauthForm(d.type, d); })
-                        : btn('Edit', '', function () { (d.type === 's3' ? s3Form(d) : ftpForm(d)); }),
+                        : btn('Edit', '', function () { (d.type === 's3' ? s3Form(d) : d.type === 'bunny' ? bunnyForm(d) : ftpForm(d)); }),
                     btn('Delete', 'danger', function () { deleteDest(d); })));
         }));
         if (!full) {
             grid.appendChild(el('button', { type: 'button', class: 'gcb-dest gcb-dest-add', onclick: chooseType },
                 el('span', { class: 'gcb-dest-add-ico' }, icon('plus')), el('strong', { text: 'Add another storage' }),
-                el('span', { text: 'Google Drive, OneDrive, Amazon S3, FTP or SFTP' })));
+                el('span', { text: 'Google Drive, OneDrive, Amazon S3, Bunny, FTP or SFTP' })));
         }
         return el('div', {}, panelHead('Storage', 'Where your backups are sent. Logins are stored encrypted.', add), grid);
     }
@@ -718,6 +758,35 @@
                 id: d ? d.id : '', type: 's3', label: v.label,
                 settings: { bucket: v.bucket, region: v.region, endpoint: v.endpoint, prefix: v.prefix, storage_class: v.storage_class, path_style: v.path_style },
                 secrets: { access_key: v.access_key, secret_key: v.secret_key }
+            }).then(function (r) { dlg.close(); if (d) { toast(r.message); load(); } else { afterConnect(r); } });
+        });
+    }
+
+    function bunnyForm(d) {
+        var s = d ? d.settings : {};
+        var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary gcb-btn-lg', text: d ? 'Test and save' : 'Test and connect' });
+        var regions = Object.keys(S.capabilities.bunny_regions || {}).map(function (h) { return [h, S.capabilities.bunny_regions[h] + ' \u2014 ' + h]; });
+        if (s.host && !S.capabilities.bunny_regions[s.host]) { regions.push([s.host, s.host]); }
+        var form = el('form', { class: 'gcb-form', novalidate: true },
+            el('div', { class: 'gcb-note gcb-note-info' }, icon('info'), el('span', {},
+                el('strong', { text: 'One-time setup in your bunny.net account: ' }),
+                'create a Storage Zone (the Standard tier is the cheapest; pick the region nearest to you), open its ',
+                el('strong', { text: 'FTP & API Access' }), ' page and copy the zone name and password here.')),
+            field('Name', input('label', d ? d.label : 'Bunny Storage', { maxlength: 60 })),
+            el('div', { class: 'gcb-grid' },
+                field('Storage zone name', input('zone', s.zone, { maxlength: 64, placeholder: 'my-backups' }), 'As shown in Bunny, e.g. my-backups'),
+                field('Storage zone password', input('password', '', { type: 'password', maxlength: 128, autocomplete: 'new-password', placeholder: d ? 'Saved; leave empty to keep' : '' }), 'The zone password, not your account API key.')),
+            el('div', { class: 'gcb-grid' },
+                field('Region (Hostname)', select('host', regions, s.host || 'storage.bunnycdn.com'), 'Must match the Hostname on the FTP & API Access page.'),
+                field('Folder in the zone (optional)', input('folder', d ? s.folder : 'cpanel-backups', { maxlength: 255 }))),
+            el('div', { class: 'gcb-note' }, icon('shield'), el('span', { text: 'Your backups are stored in your own Bunny account. You manage its billing and settings; ' + (S.brand || 'we') + ' does not keep a copy. If the Bunny account is closed or unpaid, Bunny may delete the backups.' })),
+            el('div', { class: 'gcb-form-actions' }, b));
+        var dlg = openView(d ? 'Edit Bunny Storage' : 'Connect Bunny Storage', form, null, 'bunny');
+        submitForm(form, b, 'Testing the connection\u2026', function (v) {
+            return api('dest_save', {
+                id: d ? d.id : '', type: 'bunny', label: v.label,
+                settings: { zone: v.zone, host: v.host, folder: v.folder },
+                secrets: { password: v.password }
             }).then(function (r) { dlg.close(); if (d) { toast(r.message); load(); } else { afterConnect(r); } });
         });
     }

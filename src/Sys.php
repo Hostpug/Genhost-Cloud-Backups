@@ -65,6 +65,12 @@ final class Sys
                 return [self::which(['/usr/bin/mysqldump', '/usr/bin/mariadb-dump', '/usr/local/bin/mysqldump'])];
             case 'tar':
                 return [self::which(['/bin/tar', '/usr/bin/tar'])];
+            case 'gzip':
+                return [self::which(['/bin/gzip', '/usr/bin/gzip'])];
+            case 'du':
+                return [self::which(['/usr/bin/du', '/bin/du'])];
+            case 'find':
+                return [self::which(['/usr/bin/find', '/bin/find'])];
             case 'runuser':
                 return [self::which(['/sbin/runuser', '/usr/sbin/runuser', '/usr/bin/runuser'])];
             case 'keyscan':
@@ -101,11 +107,11 @@ final class Sys
      * @param list<string> $argv
      * @return array{code:int,out:string,err:string}
      */
-    public static function run(array $argv, ?string $stdin = null, ?string $stdoutFile = null, int $timeout = 0, array $env = [], ?string $stdinFile = null): array
+    public static function run(array $argv, ?string $stdin = null, ?string $stdoutFile = null, int $timeout = 0, array $env = [], ?string $stdinFile = null, bool $append = false): array
     {
         $desc = [
             0 => $stdinFile !== null ? ['file', $stdinFile, 'r'] : ($stdin === null ? ['file', self::devNull(), 'r'] : ['pipe', 'r']),
-            1 => $stdoutFile !== null ? ['file', $stdoutFile, 'w'] : ['pipe', 'w'],
+            1 => $stdoutFile !== null ? ['file', $stdoutFile, $append ? 'a' : 'w'] : ['pipe', 'w'],
             2 => ['pipe', 'w'],
         ];
         $envAll = self::isWindows() ? null : $env + [
@@ -188,12 +194,12 @@ final class Sys
      * @param list<string> $argv
      * @return array{code:int,out:string,err:string}
      */
-    public static function asUser(string $user, array $argv, ?string $stdin = null, ?string $stdinFile = null, ?string $stdoutFile = null): array
+    public static function asUser(string $user, array $argv, ?string $stdin = null, ?string $stdinFile = null, ?string $stdoutFile = null, bool $append = false): array
     {
         if (!self::userExists($user)) {
             throw new UserError('Unknown account.');
         }
-        return self::run(array_merge(Sys::lowPriority(), self::cmd('runuser'), ['-u', $user, '--'], $argv), $stdin, $stdoutFile, 0, ['HOME' => self::homedir($user)], $stdinFile);
+        return self::run(array_merge(Sys::lowPriority(), self::cmd('runuser'), ['-u', $user, '--'], $argv), $stdin, $stdoutFile, 0, ['HOME' => self::homedir($user)], $stdinFile, $append);
     }
 
     /**

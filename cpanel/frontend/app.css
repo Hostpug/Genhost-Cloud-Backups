@@ -247,3 +247,13 @@
 .gcb-file-note { display: flex; align-items: flex-start; gap: 6px; margin-top: 5px; font-size: 13px; color: #374151; background: #f6f8fb; border-radius: 6px; padding: 5px 8px; overflow-wrap: anywhere; }
 .gcb-file-note .gcb-ico { width: 14px; height: 14px; flex: none; margin-top: 2px; color: #6b7280; }
 .gcb-restore-table tr.gcb-locked td { background: #fffcf3; }
+
+/* exclusions + bunny */
+.gcb-excl { display: flex; gap: 14px; align-items: center; justify-content: space-between; margin-top: 14px; padding: 12px 14px; border: 1px dashed #cfd6e0; border-radius: 10px; background: #fafbfd; }
+.gcb-excl-main { display: flex; flex-direction: column; gap: 3px; font-size: 13px; }
+.gcb-excl-warn { color: #8a5a00; background: #fff4d6; border-radius: 6px; padding: 5px 8px; margin-top: 3px; }
+.gcb-excl-list { margin: 8px 0; padding-left: 18px; columns: 2; font-size: 12px; }
+.gcb-textarea { font-family: Consolas, Menlo, monospace; font-size: 13px; resize: vertical; min-height: 110px; }
+.gcb-note-info { background: #eef4ff; }
+@media (max-width: 700px) { .gcb-excl { flex-direction: column; align-items: flex-start; } .gcb-excl-list { columns: 1; } }
+

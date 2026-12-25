@@ -120,7 +120,7 @@ final class Runner
             $work = $staging . '/' . $user . '-' . $jobId . '-' . bin2hex(random_bytes(4));
             Fs::ensureDir($work);
 
-            $archive = Backup::create($user, (string) $job['backup_type'], $work);
+            $archive = Backup::create($user, (string) $job['backup_type'], $work, $doc);
             $size = (int) filesize($archive['path']);
             $name = self::remoteName($user, (string) $job['backup_type'], $start, $archive['ext']);
             $dest->upload($archive['path'], $name);
@@ -129,7 +129,11 @@ final class Runner
 
             // Remember every file this job uploaded: retention only ever deletes files on this list,
             // so a customer's own backup-*.tar.gz files in the same folder are never touched.
-            $uploads = Store::update($user, static function (array &$doc) use ($jobId, $name, $start, $destRec): array {
+            $mailBytes = $archive['mail_bytes'];
+            $uploads = Store::update($user, static function (array &$doc) use ($jobId, $name, $start, $destRec, $mailBytes): array {
+                if ($mailBytes !== null) {
+                    $doc['mail_usage'] = ['bytes' => $mailBytes, 't' => time()];
+                }
                 if (!isset($doc['jobs'][$jobId])) {
                     return [];
                 }
@@ -159,6 +163,13 @@ final class Runner
             $message = "Uploaded $name (" . self::human($size) . ')';
             if ($deleted > 0) {
                 $message .= ", removed $deleted old backup" . ($deleted === 1 ? '' : 's');
+            }
+            if ($archive['notes']) {
+                $message .= '. ' . ucfirst(implode('; ', $archive['notes']));
+            }
+            if ($archive['mail_skipped']) {
+                // Shown (and e-mailed) as a warning, so the customer knows their e-mail is not covered.
+                $status = 'warning';
             }
             if ($pruneError !== '') {
                 $status = 'warning';

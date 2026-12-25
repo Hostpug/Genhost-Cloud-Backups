@@ -60,8 +60,10 @@ final class Net
 
     /**
      * @param list<string> $headers "Name: value" lines
-     * @param array{timeout?:int,resolve?:list<string>,max_body?:int,sink?:resource} $opt
+     * @param array{timeout?:int,resolve?:list<string>,max_body?:int,sink?:resource,infile?:resource,infile_size?:int} $opt
      *        sink: write a successful (2xx) body to this file handle instead of returning it
+     *        infile: stream the request body from this file handle (PUT), infile_size bytes
+     *        timeout: seconds for the whole request; 0 = none (the low-speed limit still applies)
      * @return array{status:int,headers:array<string,string>,body:string}
      */
     public static function http(string $method, string $url, array $headers = [], ?string $body = null, array $opt = []): array
@@ -74,6 +76,11 @@ final class Net
             // Without this curl would label binary data as a web form.
             $headers[] = 'Content-Type: application/octet-stream';
         }
+        if (self::testMode()) {
+            // Test suite on Windows only: child processes inherit open sockets there, and the
+            // single-threaded php -S server then waits on a kept-alive connection forever.
+            $headers[] = 'Connection: close';
+        }
         $respHeaders = [];
         $buf = '';
         $max = $opt['max_body'] ?? 16 * 1048576;
@@ -84,6 +91,7 @@ final class Net
             CURLOPT_HTTPHEADER => array_merge($headers, ['Expect:']),
             CURLOPT_PROTOCOLS => self::testMode() ? (CURLPROTO_HTTP | CURLPROTO_HTTPS) : CURLPROTO_HTTPS,
             CURLOPT_TIMEOUT => $opt['timeout'] ?? 120,
+            CURLOPT_FORBID_REUSE => self::testMode(),
             CURLOPT_HEADERFUNCTION => static function ($ch, string $line) use (&$respHeaders): int {
                 $p = strpos($line, ':');
                 if ($p !== false) {
@@ -110,6 +118,14 @@ final class Net
         ]);
         if ($method === 'HEAD') {
             curl_setopt($ch, CURLOPT_NOBODY, true);
+        } elseif (isset($opt['infile'])) {
+            if ($method !== 'PUT' || $body !== null) {
+                throw new \InvalidArgumentException('infile is for PUT requests without a body string.');
+            }
+            curl_setopt_array($ch, [CURLOPT_UPLOAD => true, CURLOPT_INFILE => $opt['infile'], CURLOPT_INFILESIZE => (int) ($opt['infile_size'] ?? 0)]);
+            if (!preg_grep('/^content-type:/i', $headers)) {
+                curl_setopt($ch, CURLOPT_HTTPHEADER, array_merge($headers, ['Content-Type: application/octet-stream', 'Expect:']));
+            }
         } elseif ($body !== null) {
             curl_setopt($ch, CURLOPT_POSTFIELDS, $body);
         } elseif (in_array($method, ['POST', 'PUT'], true)) {

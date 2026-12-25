@@ -31,6 +31,7 @@ foreach (['alice', 'bob', 'carol', 'failuser'] as $u) {
 file_put_contents("$T/sys/etc/passwd", "alice:x:1001:1001::/home/alice:/bin/bash\n");
 
 $PHP = PHP_BINARY;
+$GNU = getenv('GCB_GNU_BIN') ?: 'C:/Program Files/Git/usr/bin';
 $fakes = __DIR__ . '/fakes.php';
 $portCloud = 18000 + random_int(0, 999);
 $portRelay = $portCloud + 1000;
@@ -47,7 +48,12 @@ $env = [
     'GCB_CMD_UAPI' => json_encode([$PHP, $fakes, 'uapi']),
     'GCB_CMD_MYSQLDUMP' => json_encode([$PHP, $fakes, 'mysqldump']),
     'GCB_CMD_SENDMAIL' => json_encode([$PHP, $fakes, 'sendmail']),
-    'GCB_CMD_TAR' => json_encode(['tar']),
+    // The servers run GNU tar; Windows' own tar.exe is bsdtar. --force-local: "C:/..." is not a remote host.
+    'GCB_CMD_TAR' => json_encode([$GNU . '/tar.exe', '--force-local']),
+    'GCB_CMD_GZIP' => json_encode([$GNU . '/gzip.exe']),
+    'GCB_CMD_DU' => json_encode([$GNU . '/du.exe']),
+    'GCB_CMD_FIND' => json_encode([$GNU . '/find.exe']),
+    'GCB_BUNNY_URL' => "http://127.0.0.1:$portCloud/bunny",
     'GCB_CMD_RUNUSER' => json_encode([$PHP, $fakes, 'runuser']),
     'GCB_CMD_MYSQL' => json_encode([$PHP, $fakes, 'mysql']),
     'GCB_CMD_MKDIR' => json_encode([$PHP, $fakes, 'mkdir']),
@@ -83,6 +89,9 @@ file_put_contents("$T/etc/config.json", json_encode([
     'max_retention' => 30,
     'manual_runs_per_day' => 3,
     'restores_per_day' => 20,
+    'mail_skip_bytes' => 50000,
+    'archive_skip_bytes' => 60000,
+    'exclude_add' => ['/admin-extra', '../bad'],
 ]));
 
 require __DIR__ . '/../src/bootstrap.php';
@@ -376,11 +385,11 @@ try {
     $doc = Store::read('alice');
     check('S3 multipart run succeeded', ($doc['jobs'][$job['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$job['id']]['last_message'] ?? ''));
     $ev = fakeState()['events'] ?? [];
-    check('used 3 parts', in_array('s3:part3', $ev, true) && !in_array('s3:part4', $ev, true));
+    check('used several parts', in_array('s3:part3', $ev, true));
     $objs = array_map('rawurldecode', array_map('basename', glob("$T/fake/s3/*")));
     $mine = $ours($objs);
     check('full backup uses the cPanel/restorepkg name (backup-M.D.YYYY_HH-MM-SS_user.tar.gz)', count($mine) === 1, json_encode(array_values($objs)));
-    check('uploaded file has full size', $mine && filesize("$T/fake/s3/" . rawurlencode(reset($mine))) === 3 * 1048576);
+    check('uploaded file has full size', $mine && filesize("$T/fake/s3/" . rawurlencode(reset($mine))) >= 3 * 1048576);
     check('staging folder cleaned up', count(glob("$T/staging/*")) === 0);
     check('e-mail sent to contact address', strpos((string) @file_get_contents("$T/mail.txt"), 'To: alice@example.com') !== false);
     putenv('FAKE_PKG_SIZE=1048576');
@@ -402,6 +411,97 @@ try {
     Runner::run('alice', $dbjob['id'], true);
     $doc = Store::read('alice');
     check('database backup succeeded', ($doc['jobs'][$dbjob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$dbjob['id']]['last_message'] ?? ''));
+
+    if (!getenv('GCB_SKIP_BUNNY')) { // local switch: skip the Bunny section
+    // --- Bunny Storage
+    $bset = ['zone' => 'gcbzone', 'host' => 'storage.bunnycdn.com', 'folder' => 'cpanel-backups'];
+    check('Bunny: only Bunny storage hosts are accepted', throws(fn () => api('alice', 'dest_save', ['type' => 'bunny', 'label' => 'B', 'settings' => ['host' => 'evil.example.com'] + $bset, 'secrets' => ['password' => 'bunny-zone-pass-1234']]), 'region'));
+    check('Bunny: a host that only looks like Bunny is refused', throws(fn () => api('alice', 'dest_save', ['type' => 'bunny', 'label' => 'B', 'settings' => ['host' => 'storage.bunnycdn.com.evil.example'] + $bset, 'secrets' => ['password' => 'bunny-zone-pass-1234']]), 'region'));
+    check('Bunny: zone name is checked', throws(fn () => api('alice', 'dest_save', ['type' => 'bunny', 'label' => 'B', 'settings' => ['zone' => 'a b/../x'] + $bset, 'secrets' => ['password' => 'bunny-zone-pass-1234']]), 'zone name'));
+    check('Bunny: a wrong password is reported clearly and nothing is saved', throws(fn () => api('alice', 'dest_save', ['type' => 'bunny', 'label' => 'B', 'settings' => $bset, 'secrets' => ['password' => 'wrong-pass']]), 'refused the login'));
+    $r = api('alice', 'dest_save', ['type' => 'bunny', 'label' => 'My Bunny', 'settings' => $bset, 'secrets' => ['password' => 'bunny-zone-pass-1234']]);
+    $bid = $r['destination']['id'];
+    $ev = fakeState()['events'] ?? [];
+    check('Bunny: connected after a test upload (with checksum), list and delete', strpos($r['message'], 'Connected to Bunny') !== false && in_array('b:put-checksum', $ev, true) && in_array('b:delete', $ev, true), $r['message']);
+    check('Bunny: the zone password is stored encrypted and never shown', strpos((string) file_get_contents("$T/data/users/alice.json"), 'bunny-zone-pass-1234') === false && strpos(json_encode(api('alice', 'status')), 'bunny-zone-pass') === false);
+
+    // --- exclusions and the mailbox limit (full backup to Bunny)
+    $H = "$T/home/alice";
+    foreach (['public_html/wp-content/updraft', 'softaculous_backups', 'private-stuff', 'admin-extra', 'mail/example.com/bob/cur', 'mail/example.com/bob/.Sent/cur', 'etc/example.com'] as $d) {
+        @mkdir("$H/$d", 0777, true);
+    }
+    file_put_contents("$H/public_html/index.php", '<?php echo 1;');
+    file_put_contents("$H/public_html/error_log", 'PHP Warning');
+    file_put_contents("$H/public_html/wp-content/updraft/backup.zip", 'zip');
+    file_put_contents("$H/softaculous_backups/site.tar.gz", 'tgz');
+    file_put_contents("$H/public_html/big.zip", str_repeat('z', 70000));
+    file_put_contents("$H/public_html/small.zip", 'small');
+    file_put_contents("$H/private-stuff/secret.txt", 'secret');
+    file_put_contents("$H/admin-extra/y.txt", 'y');
+    file_put_contents("$H/mail/example.com/bob/cur/1700000000.M1.host,S", str_repeat('m', 60000));
+    file_put_contents("$H/mail/example.com/bob/.Sent/cur/1700000001.M2.host,S", 'sent mail');
+    file_put_contents("$H/mail/example.com/bob/maildirsize", '0S');
+    file_put_contents("$H/etc/example.com/passwd", 'bob:x:1001:1001::/home/alice/mail/example.com/bob:/bin/false');
+    foreach (['../etc', '*', '/', 'a;rm -rf x', "two\nlines", str_repeat('a', 151)] as $bad) {
+        check('a bad exclusion is refused: ' . json_encode(substr($bad, 0, 20)), throws(fn () => api('alice', 'excludes_save', ['patterns' => [$bad]])));
+    }
+    $r = api('alice', 'excludes_save', ['patterns' => "/private-stuff\n\n  *.bak \n./old-site/"]);
+    check('the customer can add exclusions (cleaned up, one per line)', $r['mine'] === ['/private-stuff', '*.bak', '/old-site'], json_encode($r['mine']));
+    $ex = api('alice', 'status')['exclusions'];
+    check('status shows the host\'s list (bad admin entries ignored) and the customer\'s own', in_array('/admin-extra', $ex['admin'], true) && in_array('error_log', $ex['admin'], true) && !in_array('../bad', $ex['admin'], true) && $ex['mine'] === ['/private-stuff', '*.bak', '/old-site']);
+    check('bob cannot see or change alice\'s exclusions', api('bob', 'status')['exclusions']['mine'] === []);
+    $bj = api('alice', 'job_save', ['label' => 'Bunny full', 'destination_id' => $bid, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '5', 'retention' => '1', 'notify' => 'never'])['job'];
+    putenv('FAKE_PKG_SIZE=20000');
+    Runner::run('alice', $bj['id'], true);
+    $jd = Store::read('alice')['jobs'][$bj['id']];
+    check('Bunny: full backup uploaded (mail over the limit: a warning that says so)', ($jd['last_status'] ?? '') === 'warning' && strpos($jd['last_message'], 'e-mail messages were NOT backed up') !== false && strpos($jd['last_message'], '1 archive file larger than') !== false, (string) ($jd['last_message'] ?? ''));
+    check('cPanel\'s pkgacct was asked to skip the home folder (it is added with the exclusions)', strpos((string) file_get_contents("$T/fake/pkgacct.log"), '--skiphomedir alice') !== false);
+    $bf = preg_grep('/backup-.*_alice\.tar\.gz$/', array_map('rawurldecode', array_map('basename', glob("$T/fake/bunny/*"))));
+    $members = [];
+    if ($bf) {
+        $lr = \GenHost\CloudBackup\Sys::run(array_merge(\GenHost\CloudBackup\Sys::cmd('tar'), ['-tzf', "$T/fake/bunny/" . rawurlencode(reset($bf))]));
+        $members = array_filter(explode("\n", str_replace("\r", '', $lr['out'])));
+    }
+    $has = static fn (string $m) => in_array($m, $members, true);
+    $any = static fn (string $re) => (bool) preg_grep($re, $members);
+    check('one archive in cPanel\'s layout: account data from pkgacct...', $has('cpmove-alice/mysql/alice_wp.sql') && $has('cpmove-alice/cp/alice'), json_encode(array_slice($members, 0, 30)));
+    check('...and the home folder under cpmove-alice/homedir/', $has('cpmove-alice/homedir/public_html/index.php') && $has('cpmove-alice/homedir/public_html/small.zip') && $has('cpmove-alice/homedir/etc/example.com/passwd'), json_encode($members));
+    check('left out: error_log, WordPress plugin backups, Softaculous backups', !$any('/error_log$/') && !$any('#wp-content/updraft#') && !$any('#softaculous_backups#'));
+    check('left out: archive files over the size limit (small ones kept)', !$has('cpmove-alice/homedir/public_html/big.zip') && $has('cpmove-alice/homedir/public_html/small.zip'));
+    check('left out: the customer\'s own and the admin\'s added exclusions', !$any('#private-stuff#') && !$any('#admin-extra#'));
+    check('mailboxes over the limit: messages left out, folders and mail settings kept', !$any('#/cur/1700000000#') && !$any('#/cur/1700000001#') && $has('cpmove-alice/homedir/mail/example.com/bob/maildirsize') && $any('#mail/example\.com/bob/\.Sent/cur/?$#'), json_encode(array_values(preg_grep('#/mail/#', $members))));
+    $ex = api('alice', 'status')['exclusions'];
+    check('the page shows that e-mail is not being backed up', $ex['mail_over'] === true && $ex['mail_usage_text'] !== '');
+    $cfg = json_decode((string) file_get_contents("$T/etc/config.json"), true);
+    $cfg['mail_skip_bytes'] = 0;
+    file_put_contents("$T/etc/config.json", json_encode($cfg));
+    Config::reset();
+    sleep(1);
+    Runner::run('alice', $bj['id'], true);
+    $jd = Store::read('alice')['jobs'][$bj['id']];
+    $bf = preg_grep('/backup-.*_alice\.tar\.gz$/', array_map('rawurldecode', array_map('basename', glob("$T/fake/bunny/*"))));
+    $lr = \GenHost\CloudBackup\Sys::run(array_merge(\GenHost\CloudBackup\Sys::cmd('tar'), ['-tzf', "$T/fake/bunny/" . rawurlencode(end($bf))]));
+    check('with no mail limit, e-mail messages are backed up and the run is a plain success', ($jd['last_status'] ?? '') === 'success' && strpos($lr['out'], 'bob/cur/1700000000') !== false, (string) ($jd['last_message'] ?? ''));
+    check('Bunny: retention removed the older backup', count($bf) === 1 && in_array('b:delete', fakeState()['events'] ?? [], true), json_encode(array_values($bf)));
+    $list = api('alice', 'backups_list', ['dest_id' => $bid, 'refresh' => true])['files'];
+    check('Bunny: the Restore tab lists the backup with its size', count($list) === 1 && $list[0]['type'] === 'full' && $list[0]['size_text'] !== '', json_encode($list));
+    $rs = api('alice', 'restore_start', ['dest_id' => $bid, 'file_id' => $list[0]['id'], 'mode' => 'restore', 'files' => true, 'databases' => false, 'target' => 'new']);
+    Restore::run('alice', $rs['id']);
+    $got = glob("$H/cloudbackup-restores/restore-*/public_html/index.php");
+    check('Bunny: download and restore of that backup (two gzip parts read as one archive)', $got && file_get_contents(end($got)) === '<?php echo 1;', json_encode(Store::read('alice')['restore']));
+    $cfg['mail_skip_bytes'] = 50000;
+    file_put_contents("$T/etc/config.json", json_encode($cfg));
+    Config::reset();
+    api('alice', 'job_delete', ['id' => $bj['id']]);
+    api('alice', 'dest_delete', ['id' => $bid]);
+    api('alice', 'excludes_save', ['patterns' => '']);
+    foreach (['public_html/big.zip', 'public_html/small.zip', 'public_html/error_log'] as $f) {
+        @unlink("$H/$f");
+    }
+    \GenHost\CloudBackup\Fs::rmTree("$H/mail");
+    \GenHost\CloudBackup\Fs::rmTree("$H/cloudbackup-restores");
+    } // GCB_SKIP_BUNNY
+    putenv('FAKE_PKG_SIZE=1048576');
 
     // --- Restore tab: the list comes from the storage itself
     file_put_contents("$T/build/notes.txt", 'x');
@@ -452,7 +552,7 @@ try {
     check('a missing database is created again through cPanel', strpos((string) @file_get_contents("$T/fake/uapi.log"), 'create_database alice_gone') !== false && strpos($mlog, 'IMPORT alice_gone') !== false);
     check('a database of another account is not restored', strpos($mlog, 'IMPORT bob_x') === false && $rd['status'] === 'warning' && strpos($rd['message'], 'bob_x') !== false, $rd['message']);
     check('the private login folder is removed', !glob("$T/home/alice/.gcb-restore-*"));
-    check('files are extracted by tar running as the customer', (bool) preg_match('/^alice .*tar -xzf - -C/m', (string) file_get_contents("$T/fake/runuser.log")));
+    check('files are extracted by tar running as the customer', (bool) preg_match('/^alice .*tar\S* (--force-local )?-xzf - -C/m', (string) file_get_contents("$T/fake/runuser.log")));
     check('restore staging cleaned up', count(glob("$T/staging/*")) === 0);
     check('restore shown in activity', strpos((string) (Store::read('alice')['history'][0]['label'] ?? ''), 'Restore: ' . $fullName) === 0);
     check('status shows the last restore', (api('alice', 'status')['restore']['name'] ?? '') === $fullName);

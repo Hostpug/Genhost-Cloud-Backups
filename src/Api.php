@@ -3,6 +3,7 @@ declare(strict_types=1);
 
 namespace GenHost\CloudBackup;
 
+use GenHost\CloudBackup\Dest\Bunny;
 use GenHost\CloudBackup\Dest\Ftp;
 use GenHost\CloudBackup\Dest\S3;
 
@@ -13,7 +14,7 @@ use GenHost\CloudBackup\Dest\S3;
  */
 final class Api
 {
-    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel'];
+    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel', 'excludes_save'];
 
     public static function handle(string $user, string $action, array $p): array
     {
@@ -51,6 +52,8 @@ final class Api
                 return self::backupMark($user, $p);
             case 'queue_cancel':
                 return self::queueCancel($user, $p);
+            case 'excludes_save':
+                return self::excludesSave($user, $p);
         }
         throw new UserError('Unknown action.');
     }
@@ -78,6 +81,7 @@ final class Api
                 'onedrive' => OAuth::ready('onedrive'),
                 'ftp_protocols' => Ftp::protocols(),
                 'storage_classes' => S3::STORAGE_CLASSES,
+                'bunny_regions' => Bunny::REGIONS,
                 'backup_types' => Backup::LABELS,
             ],
             'limits' => [
@@ -96,6 +100,7 @@ final class Api
             'jobs' => $jobs,
             'history' => $history,
             'restore' => self::restoreView($user, $doc),
+            'exclusions' => self::exclusionsView($doc),
         ];
     }
 
@@ -152,6 +157,10 @@ final class Api
                         'prefix' => $s['prefix'] ?? '', 'path_style' => !empty($s['path_style']), 'storage_class' => $s['storage_class'] ?? '',
                     ];
                     $v['access_key_hint'] = '****' . substr($ak, -4);
+                    break;
+                case 'bunny':
+                    $v['settings'] = ['host' => $s['host'] ?? '', 'zone' => $s['zone'] ?? '', 'folder' => $s['folder'] ?? ''];
+                    $v['region_text'] = Bunny::REGIONS[$s['host'] ?? ''] ?? (string) ($s['host'] ?? '');
                     break;
                 case 'ftp':
                     $v['settings'] = [
@@ -210,7 +219,7 @@ final class Api
 
     private static function destSave(string $user, array $p): array
     {
-        $type = Validate::enum($p['type'] ?? null, ['s3', 'ftp'], 'destination type');
+        $type = Validate::enum($p['type'] ?? null, ['s3', 'ftp', 'bunny'], 'destination type');
         $id = Validate::optionalId($p['id'] ?? null, 'destination');
         $doc = Store::read($user);
         $existing = null;
@@ -242,6 +251,18 @@ final class Api
                 'secret_key' => self::secretInput($sec, 'secret_key', 'Secret Access Key', $existing, $user, 256),
             ];
             $conn = new S3($settings, $plain['access_key'], $plain['secret_key']);
+        } elseif ($type === 'bunny') {
+            $host = is_string($in['host'] ?? null) ? strtolower(trim($in['host'])) : '';
+            if (!preg_match(Bunny::HOST_RE, $host)) {
+                throw new UserError('Please choose the region of your storage zone (the Hostname on its FTP & API Access page).');
+            }
+            $zone = is_string($in['zone'] ?? null) ? trim($in['zone']) : '';
+            if (!preg_match(Bunny::ZONE_RE, $zone)) {
+                throw new UserError('Please enter the storage zone name exactly as shown in Bunny (letters, numbers and dashes).');
+            }
+            $settings = ['host' => $host, 'zone' => $zone, 'folder' => Validate::remotePath($in['folder'] ?? '')];
+            $plain = ['password' => self::secretInput($sec, 'password', 'storage zone password', $existing, $user, 128)];
+            $conn = new Bunny($settings, $plain['password']);
         } else {
             $protocol = Validate::enum($in['protocol'] ?? null, Ftp::protocols(), 'connection type');
             $settings = [
@@ -746,5 +767,52 @@ final class Api
             $msg = $mark['note'] === '' ? 'Note removed.' : 'Note saved.';
         }
         return ['message' => $msg, 'note' => (string) $mark['note'], 'locked' => (bool) $mark['locked']];
+    }
+
+    // ---------------------------------------------------------------- exclusions
+
+    private static function exclusionsView(array $doc): array
+    {
+        $limit = Config::int('mail_skip_bytes');
+        $usage = is_array($doc['mail_usage'] ?? null) ? $doc['mail_usage'] : null;
+        $bytes = $usage !== null ? (int) ($usage['bytes'] ?? 0) : null;
+        return [
+            'admin' => Exclude::adminPatterns(),
+            'mine' => Exclude::customerPatterns($doc),
+            'max' => Exclude::CUSTOMER_MAX,
+            'mail_limit_text' => $limit > 0 ? Runner::human($limit) : '',
+            'archive_limit_text' => Config::int('archive_skip_bytes') > 0 ? Runner::human(Config::int('archive_skip_bytes')) : '',
+            'mail_usage_text' => $bytes !== null ? Runner::human($bytes) : '',
+            'mail_checked_text' => $usage !== null ? self::when((int) ($usage['t'] ?? 0)) : '',
+            'mail_over' => $bytes !== null && $limit > 0 && $bytes > $limit,
+        ];
+    }
+
+    /** The customer's own exclusions (added to the admin's list, never replacing it). */
+    private static function excludesSave(string $user, array $p): array
+    {
+        $in = $p['patterns'] ?? [];
+        if (is_string($in)) {
+            $in = preg_split('/\r\n|\r|\n/', $in) ?: [];
+        }
+        if (!is_array($in)) {
+            throw new UserError('Invalid list of exclusions.');
+        }
+        $list = [];
+        foreach ($in as $line) {
+            if (is_string($line) && trim($line) === '') {
+                continue;
+            }
+            $list[] = Exclude::validate($line);
+        }
+        $list = array_values(array_unique($list));
+        if (count($list) > Exclude::CUSTOMER_MAX) {
+            throw new UserError('You can add up to ' . Exclude::CUSTOMER_MAX . ' exclusions.');
+        }
+        Store::update($user, static function (array &$doc) use ($list): void {
+            $doc['excludes'] = $list;
+        });
+        $n = count($list);
+        return ['message' => $n ? "Saved. $n exclusion" . ($n === 1 ? '' : 's') . ' of your own will be left out of the next backups.' : 'Saved. Only the standard exclusions apply.', 'mine' => $list];
     }
 }

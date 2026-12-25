@@ -1,12 +1,14 @@
 # GenHost Cloud Backups (cPanel plugin)
 
 Lets each cPanel user send automatic, scheduled backups of their account to **their own**
-Google Drive, OneDrive, Amazon S3 (or any S3-compatible storage) or FTPS/SFTP server, from
+Google Drive, OneDrive, Amazon S3 (or any S3-compatible storage), Bunny Storage or FTPS/SFTP server, from
 cPanel, without root access and without any developer setup on their side.
 
 - Backup types: **Full account** (cPanel `pkgacct`, restorable in WHM), **Home folder**, **MySQL databases**.
 - Schedules: daily, weekly or monthly at a chosen hour (a random minute per job spreads the load), plus "Run now" (limited per day).
 - Retention: keep the last N backups per job; only files created by that job are ever deleted.
+- Exclusions: caches, logs, Softaculous/WordPress-plugin backups and big archive files are left out;
+  mailboxes over `mail_skip_bytes` are left out (accounts, folders and filters stay). See "What backups leave out".
 - History, status, and e-mail notices (on failure / always / never) to the account's contact address.
 
 ## How it fits together
@@ -66,7 +68,7 @@ the master key and `config.json`. Re-running it upgrades and keeps all data.
 **Back up `/etc/genhost-cloudbackup/master.key` somewhere off the server.** Without it, saved logins
 cannot be read and customers must enter them again.
 
-S3 and FTPS/SFTP work straight away. To sell it as an extra, switch the feature
+S3, Bunny Storage and FTPS/SFTP work straight away. To sell it as an extra, switch the feature
 **GenHost Cloud Backups** off in WHM → Feature Manager for plans that should not have it.
 
 Uninstall: `bash uninstall.sh` (keeps data) or `bash uninstall.sh --purge` (erases logins and key).
@@ -111,7 +113,37 @@ Edit `/etc/genhost-cloudbackup/config.json`:
 
 Other settings (defaults in `src/Config.php`): `brand`, `allow_plain_ftp` (false), `max_destinations` (5),
 `max_jobs` (5), `max_retention` (30), `max_parallel` (3: backups + restores + copies running at once on the server), `manual_runs_per_day` (3), `restores_per_day` (5),
-`staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`.
+`staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`,
+`mail_skip_bytes` (5 GB), `archive_skip_bytes` (100 MB), `exclude` (the standard list), `exclude_add` ([]).
+
+## What backups leave out (full and home-folder backups)
+- **Standard list** (`exclude` in config.json, defaults in `src/Exclude.php`): `~/.trash`, `~/tmp/*`, caches
+  (`.cache`, `.npm`, `.composer/cache`, `lscache`, `wp-content/cache`...), `error_log` files, cPanel and
+  Softaculous backups in the home folder (`/backup-*.tar.gz`, `/softaculous_backups`), WordPress backup
+  plugin folders (UpdraftPlus, All-in-One WP Migration, Duplicator, BackWPup, BackupBuddy, WPvivid,
+  BackupGuard, ManageWP...) and Akeeba Backup for Joomla. To add rules and keep the standard list, use
+  `"exclude_add": ["/some/path", "*.iso"]`; to replace the list, set `"exclude"`.
+- **Archive files** (.zip .rar .7z .tar .gz .tgz .bz2 .xz .zst .wpress .jpa .daf .sql) larger than
+  `archive_skip_bytes`, anywhere in the home folder (smaller ones are often real site files and are kept).
+- **Mailbox contents** when `~/mail` is larger than `mail_skip_bytes` (0 = never skip). E-mail accounts,
+  folders, forwarders and filters are still backed up; the run ends as a warning that says why.
+- **Customers** can add up to 50 rules of their own (Backup jobs tab → Manage exclusions); they cannot
+  remove the host's rules. Databases are never affected.
+
+Rules: `/path` starts at the home folder; without `/` a rule matches at any depth (`error_log`,
+`wp-content/updraft`); `*` and `?` are wildcards. They are passed to GNU tar as arguments (no shell), and
+tar runs as the customer, so a rule can only make that customer's own backup smaller.
+
+How a full backup is built: `pkgacct --skiphomedir` (account settings, DNS, SSL, databases, e-mail
+accounts), then the home folder is archived as the customer with the exclusions and appended as a second
+gzip member under `cpmove-USER/homedir/`. The result is one normal cPanel archive for `restorepkg`.
+
+## Bunny Storage
+Customers use their own bunny.net account: create a Storage Zone (Standard tier is cheapest), open
+**FTP & API Access**, and enter the zone name, zone password and region in the Bunny Storage tile. The
+plugin only ever connects to `storage.bunnycdn.com` and its regional hosts (`xx.storage.bunnycdn.com`),
+sends the password only in the `AccessKey` header over verified HTTPS, and sends a SHA-256 checksum with
+every upload. Bunny takes a file in one request (no resume): a broken upload starts again (3 tries).
 
 ## Restoring
 Uploaded file names:
@@ -186,3 +218,5 @@ FTP/FTPS/SFTP have no automated test yet: check them by hand on the first server
   (check the inner layout of a real pkgacct archive: `cpmove-USER/homedir/` or `homedir.tar`, and
   `cpmove-USER/mysql/DB.sql`), and root's `mysql` client works from the engine (uses `/root/.my.cnf`).
 - An SFTP and an FTPS destination save and upload.
+- `pkgacct --skiphomedir USER DIR` works and the combined full backup restores with `/scripts/restorepkg`.
+- A Bunny Storage zone connects (check the regional hostnames in `Bunny::REGIONS`).
