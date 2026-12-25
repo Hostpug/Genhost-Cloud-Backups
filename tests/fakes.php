@@ -1,5 +1,5 @@
 <?php
-// Fake system commands for the test suite: php tests/fakes.php <whmapi1|pkgacct|uapi|mysqldump|sendmail> ...
+// Fake system commands for the test suite: php tests/fakes.php <whmapi1|pkgacct|uapi|mysqldump|sendmail|runuser|mysql|mkdir|mktemp|dd|rm> ...
 declare(strict_types=1);
 
 $tool = $argv[1] ?? '';
@@ -38,7 +38,88 @@ switch ($tool) {
         exit(0);
 
     case 'uapi':
+        $fn = $args[3] ?? '';
+        if ($fn === 'create_database') {
+            $name = substr((string) ($args[4] ?? ''), 5);
+            file_put_contents(getenv('FAKE_DATA') . '/uapi.log', "create_database $name\n", FILE_APPEND);
+            // cPanel refuses names that do not carry the account's prefix.
+            echo json_encode(strncmp($name, 'alice_', 6) === 0 ? ['result' => ['status' => 1, 'data' => null]] : ['result' => ['status' => 0, 'errors' => ['bad prefix']]]);
+            exit(0);
+        }
         echo json_encode(['result' => ['status' => 1, 'data' => [['database' => 'alice_wp'], ['database' => 'alice_shop'], ['database' => 'bad;name']]]]);
+        exit(0);
+
+    case 'runuser':
+        // runuser -u USER -- cmd...   (paths under /home/ are mapped into the test folder)
+        if (($args[0] ?? '') !== '-u' || ($args[2] ?? '') !== '--') {
+            fwrite(STDERR, "bad runuser call\n");
+            exit(2);
+        }
+        $map = (string) getenv('FAKE_HOME_MAP');
+        file_put_contents(getenv('FAKE_DATA') . '/runuser.log', $args[1] . ' ' . implode(' ', array_slice($args, 3)) . "\n", FILE_APPEND);
+        $cmd = array_map(static fn ($a) => str_replace('/home/', $map . '/', $a), array_slice($args, 3));
+        $p = proc_open($cmd, [0 => STDIN, 1 => ['pipe', 'w'], 2 => ['pipe', 'w']], $pipes);
+        $out = stream_get_contents($pipes[1]);
+        $err = stream_get_contents($pipes[2]);
+        fclose($pipes[1]);
+        fclose($pipes[2]);
+        $code = proc_close($p);
+        echo str_replace($map . '/', '/home/', (string) $out);
+        fwrite(STDERR, (string) $err);
+        exit($code);
+
+    case 'mysql':
+        $log = getenv('FAKE_DATA') . '/mysql.log';
+        $in = stream_get_contents(STDIN);
+        if (strncmp($args[0] ?? '', '--defaults-extra-file=', 22) === 0) {
+            $cnf = (string) @file_get_contents(substr($args[0], 22));
+            $db = end($args);
+            preg_match('/^user=(.*)$/m', $cnf, $m);
+            file_put_contents($log, "IMPORT $db as " . ($m[1] ?? '?') . "\n" . $in . "\n", FILE_APPEND);
+            exit($db === 'alice_broken' ? 1 : 0);
+        }
+        file_put_contents($log, "ROOT\n" . $in, FILE_APPEND);
+        exit(0);
+
+    case 'mkdir':
+        $dir = end($args);
+        exit(is_dir($dir) || @mkdir($dir, 0700, true) ? 0 : 1);
+
+    case 'mktemp':
+        $tpl = end($args);
+        $dir = preg_replace_callback('/X+$/', static fn ($m) => substr(bin2hex(random_bytes(8)), 0, strlen($m[0])), $tpl);
+        if (!@mkdir($dir, 0700)) {
+            exit(1);
+        }
+        echo $dir . "\n";
+        exit(0);
+
+    case 'dd':
+        foreach ($args as $a) {
+            if (strncmp($a, 'of=', 3) === 0) {
+                $out = @fopen(substr($a, 3), 'wb');
+                if (!$out) {
+                    exit(1);
+                }
+                stream_copy_to_stream(STDIN, $out);
+                fclose($out);
+                exit(0);
+            }
+        }
+        exit(1);
+
+    case 'rm':
+        $rm = static function (string $p) use (&$rm): void {
+            if (is_dir($p)) {
+                foreach (array_diff(scandir($p), ['.', '..']) as $e) {
+                    $rm("$p/$e");
+                }
+                @rmdir($p);
+            } elseif (file_exists($p)) {
+                @unlink($p);
+            }
+        };
+        $rm((string) end($args));
         exit(0);
 
     case 'mysqldump':

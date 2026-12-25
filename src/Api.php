@@ -13,7 +13,7 @@ use GenHost\CloudBackup\Dest\S3;
  */
 final class Api
 {
-    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run'];
+    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start'];
 
     public static function handle(string $user, string $action, array $p): array
     {
@@ -43,6 +43,10 @@ final class Api
                 return self::jobDelete($user, $p);
             case 'job_run':
                 return self::jobRun($user, $p);
+            case 'backups_list':
+                return self::backupsList($user, $p);
+            case 'restore_start':
+                return self::restoreStart($user, $p);
         }
         throw new UserError('Unknown action.');
     }
@@ -77,6 +81,7 @@ final class Api
                 'max_jobs' => Config::int('max_jobs'),
                 'max_retention' => Config::int('max_retention'),
                 'manual_runs_per_day' => Config::int('manual_runs_per_day'),
+                'restores_per_day' => Config::int('restores_per_day'),
             ],
             'brand' => Config::str('brand'),
             'timezone' => date_default_timezone_get(),
@@ -84,6 +89,26 @@ final class Api
             'destinations' => $dests,
             'jobs' => $jobs,
             'history' => $history,
+            'restore' => self::restoreView($user, $doc),
+        ];
+    }
+
+    private static function restoreView(string $user, array $doc): ?array
+    {
+        $r = $doc['restore'];
+        if (!is_array($r)) {
+            return null;
+        }
+        $running = Restore::isRunning($user);
+        $queued = !$running && ($r['state'] ?? '') !== '' && (int) ($r['queued_at'] ?? 0) > time() - 900;
+        return [
+            'name' => (string) ($r['name'] ?? ''),
+            'mode' => (string) ($r['mode'] ?? ''),
+            'dest_label' => $doc['destinations'][$r['dest_id'] ?? '']['label'] ?? '',
+            'state' => $running ? 'running' : ($queued ? 'queued' : ''),
+            'status' => (string) ($r['status'] ?? ''),
+            'message' => (string) ($r['message'] ?? ''),
+            'finished_text' => self::when((int) ($r['finished'] ?? 0)),
         ];
     }
 
@@ -248,7 +273,19 @@ final class Api
             ];
             return $doc['destinations'][$id];
         });
-        return ['destination' => self::destView($user, $record), 'message' => $message];
+        return ['destination' => self::destView($user, $record), 'message' => $message . self::scanNote($user, $id)];
+    }
+
+    /** Index the backups already in a storage that was just added (e.g. the same one again after a disaster). */
+    private static function scanNote(string $user, string $destId): string
+    {
+        try {
+            $n = count(Catalog::scan($user, $destId));
+        } catch (\Throwable $e) {
+            Log::warn("catalog after save $user/$destId: " . $e->getMessage());
+            return '';
+        }
+        return $n > 0 ? " Found $n existing backup" . ($n === 1 ? '' : 's') . ' of this account here: see the Restore tab.' : '';
     }
 
     private static function secretInput(array $sec, string $field, string $label, ?array $existing, string $user, int $max): string
@@ -308,7 +345,7 @@ final class Api
                     throw new UserError('This destination is used by the backup job "' . $j['label'] . '". Delete or change that job first.');
                 }
             }
-            unset($doc['destinations'][$id]);
+            unset($doc['destinations'][$id], $doc['catalog'][$id]);
         });
         return ['message' => 'Destination deleted. Its saved login has been erased from this server. Backups already uploaded stay in your storage.'];
     }
@@ -370,7 +407,7 @@ final class Api
             $message = 'Connected, but the first check failed: ' . $e->getMessage();
         }
         $record = Store::read($user)['destinations'][$record['id']] ?? $record;
-        return ['status' => 'done', 'destination' => self::destView($user, $record), 'message' => $message];
+        return ['status' => 'done', 'destination' => self::destView($user, $record), 'message' => $message . self::scanNote($user, (string) $record['id'])];
     }
 
     // ---------------------------------------------------------------- jobs
@@ -463,5 +500,111 @@ final class Api
         });
         Sys::spawn([PHP_BINARY, Engine::path(), 'run', $user, $id, 'manual']);
         return ['message' => 'Backup started. It can take from a few minutes to a few hours, depending on the size of your account.'];
+    }
+
+    // ---------------------------------------------------------------- restore
+
+    private static function backupsList(string $user, array $p): array
+    {
+        $id = Validate::id($p['dest_id'] ?? null, 'destination');
+        $doc = Store::read($user);
+        if (!isset($doc['destinations'][$id])) {
+            throw new UserError('Destination not found.');
+        }
+        $error = '';
+        $cached = $doc['catalog'][$id] ?? null;
+        if (Validate::bool($p['refresh'] ?? true) || !is_array($cached)) {
+            try {
+                Catalog::scan($user, $id);
+            } catch (ReauthRequired $e) {
+                $error = $e->getMessage();
+            } catch (UserError $e) {
+                $error = $e->getMessage();
+            }
+        }
+        $cat = Store::read($user)['catalog'][$id] ?? ['files' => [], 'scanned' => 0, 'error' => ''];
+        $files = [];
+        foreach ((array) ($cat['files'] ?? []) as $f) {
+            $files[] = [
+                'id' => $f['id'], 'name' => $f['name'], 'type' => $f['type'],
+                'type_text' => Backup::LABELS[$f['type']] ?? $f['type'],
+                'time_text' => self::when((int) $f['t']),
+                'size_text' => is_int($f['size'] ?? null) ? Runner::human($f['size']) : '',
+            ];
+        }
+        return [
+            'files' => $files,
+            'scanned_text' => self::when((int) ($cat['scanned'] ?? 0)),
+            'error' => $error !== '' ? $error : (string) ($cat['error'] ?? ''),
+        ];
+    }
+
+    private static function restoreStart(string $user, array $p): array
+    {
+        $destId = Validate::id($p['dest_id'] ?? null, 'destination');
+        $fileId = $p['file_id'] ?? null;
+        if (!is_string($fileId) || $fileId === '' || strlen($fileId) > 1024) {
+            throw new UserError('Please choose a backup.');
+        }
+        $mode = Validate::enum($p['mode'] ?? null, ['restore', 'download'], 'restore type');
+        $target = Validate::enum($p['target'] ?? 'new', Restore::TARGETS, 'restore location');
+        $files = Validate::bool($p['files'] ?? false);
+        $databases = Validate::bool($p['databases'] ?? false);
+        if (!isset(Store::read($user)['destinations'][$destId])) {
+            throw new UserError('Destination not found.');
+        }
+        if (Restore::isRunning($user)) {
+            throw new UserError('A restore is already running. Please wait until it finishes.');
+        }
+        foreach (Store::read($user)['jobs'] as $j) {
+            if (Runner::isRunning($user, (string) $j['id'])) {
+                throw new UserError('A backup is running now. Please start the restore when it has finished.');
+            }
+        }
+        // Only a file that is really in the storage now, and named like this account's backup.
+        $file = Catalog::find($user, $destId, $fileId);
+        if ($file === null) {
+            throw new UserError('This backup is no longer in the storage. The list has been refreshed.');
+        }
+        if ($mode === 'restore') {
+            if ($file['type'] === 'homedir') {
+                $databases = false;
+                $files = true;
+            } elseif ($file['type'] === 'databases') {
+                $files = false;
+                $databases = true;
+            }
+            if (!$files && !$databases) {
+                throw new UserError('Please choose what to restore.');
+            }
+            if (($databases || $target === 'original') && !Validate::bool($p['confirm'] ?? false)) {
+                throw new UserError('Please confirm that existing files or databases may be replaced.');
+            }
+        }
+        $id = Crypto::randomId();
+        $limit = Config::int('restores_per_day');
+        Store::update($user, static function (array &$doc) use ($id, $destId, $file, $mode, $target, $files, $databases, $limit): void {
+            if (is_array($doc['restore']) && ($doc['restore']['state'] ?? '') !== '' && (int) ($doc['restore']['queued_at'] ?? 0) > time() - 900) {
+                throw new UserError('A restore is already waiting to start.');
+            }
+            $recent = array_values(array_filter($doc['restore_runs'], static fn ($t) => is_int($t) && $t > time() - 86400));
+            if (count($recent) >= $limit) {
+                throw new UserError("You can start up to $limit restores per day.");
+            }
+            $recent[] = time();
+            $doc['restore_runs'] = $recent;
+            $doc['restore'] = [
+                'id' => $id, 'dest_id' => $destId, 'file_id' => $file['id'], 'name' => $file['name'], 'type' => $file['type'],
+                'mode' => $mode, 'target' => $target, 'files' => $files, 'databases' => $databases,
+                'state' => 'queued', 'queued_at' => time(),
+            ];
+        });
+        Sys::spawn([PHP_BINARY, Engine::path(), 'restore', $user, $id]);
+        return [
+            'id' => $id,
+            'message' => $mode === 'download'
+                ? 'Copying the backup into your home folder. This can take a while for large backups.'
+                : 'Restore started. This can take from a few minutes to a few hours, depending on the size of the backup.',
+        ];
     }
 }

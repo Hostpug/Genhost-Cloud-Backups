@@ -1,0 +1,120 @@
+<?php
+declare(strict_types=1);
+
+namespace GenHost\CloudBackup;
+
+use GenHost\CloudBackup\Dest\Destination;
+use GenHost\CloudBackup\Dest\Ftp;
+
+/**
+ * The list of this account's backups in one storage, read live from the storage itself.
+ * - A file deleted in the storage disappears from the list at the next scan.
+ * - When a customer adds the same storage again (for example after a disaster), the scan
+ *   finds the backups that are already there, by their names.
+ * Only files named like this account's backups are listed, so other files in the folder
+ * (or another account's backups in a shared bucket) are never offered for restore.
+ */
+final class Catalog
+{
+    private const MAX = 500;
+
+    /**
+     * @return array{type:string,t:int}|null the backup type and time encoded in the name
+     */
+    public static function parse(string $user, string $name): ?array
+    {
+        $u = preg_quote($user, '/');
+        if (preg_match('/^backup-(\d{1,2})\.(\d{1,2})\.(\d{4})_(\d{2})-(\d{2})-(\d{2})_' . $u . '\.tar(\.gz)?$/D', $name, $m)) {
+            return self::at('full', (int) $m[3], (int) $m[1], (int) $m[2], (int) $m[4], (int) $m[5], (int) $m[6]);
+        }
+        if (preg_match('/^(homedir|mysql)-' . $u . '-(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})\.tar\.gz$/D', $name, $m)) {
+            return self::at($m[1] === 'mysql' ? 'databases' : 'homedir', (int) $m[2], (int) $m[3], (int) $m[4], (int) $m[5], (int) $m[6], (int) $m[7]);
+        }
+        // Names used by version 1.0.0.
+        if (preg_match('/^genhost_' . $u . '_[A-Za-z0-9]{1,40}_(full|homedir|databases)_(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.tar(\.gz)?$/D', $name, $m)) {
+            return self::at($m[1], (int) $m[2], (int) $m[3], (int) $m[4], (int) $m[5], (int) $m[6], (int) $m[7]);
+        }
+        return null;
+    }
+
+    private static function at(string $type, int $y, int $mo, int $d, int $h, int $mi, int $s): ?array
+    {
+        if (!checkdate($mo, $d, $y) || $h > 23 || $mi > 59 || $s > 59) {
+            return null;
+        }
+        return ['type' => $type, 't' => (int) mktime($h, $mi, $s, $mo, $d, $y)];
+    }
+
+    /**
+     * List the storage now, save the result, and forget uploads that are no longer there.
+     * @return list<array{id:string,name:string,type:string,t:int,size:?int}>
+     */
+    public static function scan(string $user, string $destId, ?Destination $dest = null): array
+    {
+        $doc = Store::read($user);
+        $rec = $doc['destinations'][$destId] ?? null;
+        if (!is_array($rec)) {
+            throw new UserError('Destination not found.');
+        }
+        $dest = $dest ?? Factory::build($user, $rec);
+        try {
+            $raw = $dest->listFiles();
+        } catch (UserError $e) {
+            self::save($user, $destId, null, $e->getMessage());
+            throw $e;
+        }
+        $sizes = $dest instanceof Ftp ? $dest->listSizes() : [];
+        $files = [];
+        foreach ($raw as $f) {
+            $p = self::parse($user, (string) $f['name']);
+            if ($p === null) {
+                continue;
+            }
+            $size = $f['size'] ?? ($sizes[$f['name']] ?? null);
+            $files[] = ['id' => (string) $f['id'], 'name' => (string) $f['name'], 'type' => $p['type'], 't' => $p['t'], 'size' => is_int($size) ? $size : null];
+        }
+        usort($files, static fn ($a, $b) => $b['t'] <=> $a['t'] ?: strcmp($a['name'], $b['name']));
+        $files = array_slice($files, 0, self::MAX);
+        self::save($user, $destId, $files, '', array_column($raw, 'name'));
+        return $files;
+    }
+
+    /** @param list<string> $present every name in the folder (to drop uploads deleted in the storage) */
+    private static function save(string $user, string $destId, ?array $files, string $error, array $present = []): void
+    {
+        Store::update($user, static function (array &$doc) use ($destId, $files, $error, $present): void {
+            if (!isset($doc['destinations'][$destId])) {
+                return;
+            }
+            $old = $doc['catalog'][$destId] ?? [];
+            $doc['catalog'][$destId] = [
+                'scanned' => time(),
+                'files' => $files ?? (is_array($old['files'] ?? null) ? $old['files'] : []),
+                'error' => $error,
+            ];
+            if ($files === null) {
+                return;
+            }
+            // A backup deleted in the storage no longer counts towards a job's retention.
+            $have = array_flip($present);
+            foreach ($doc['jobs'] as $jid => $job) {
+                if (!is_array($job['uploads'] ?? null)) {
+                    continue;
+                }
+                $doc['jobs'][$jid]['uploads'] = array_values(array_filter($job['uploads'],
+                    static fn ($u) => !is_array($u) || ($u['dest'] ?? '') !== $destId || isset($have[$u['name'] ?? ''])));
+            }
+        });
+    }
+
+    /** @return array{id:string,name:string,type:string,t:int,size:?int}|null */
+    public static function find(string $user, string $destId, string $fileId): ?array
+    {
+        foreach (self::scan($user, $destId) as $f) {
+            if ($f['id'] === $fileId) {
+                return $f;
+            }
+        }
+        return null;
+    }
+}

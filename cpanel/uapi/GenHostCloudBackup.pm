@@ -18,6 +18,7 @@ our %API = (
 
 my %ACTIONS = map { $_ => 1 } qw(
   status dest_save dest_test dest_delete oauth_start oauth_poll job_save job_delete job_run
+  backups_list restore_start
 );
 
 sub request {

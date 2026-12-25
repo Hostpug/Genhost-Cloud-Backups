@@ -24,6 +24,7 @@ final class Config
             'max_retention' => 30,
             'max_parallel' => 1,
             'manual_runs_per_day' => 3,
+            'restores_per_day' => 5,
             'staging_dir' => '/home/.genhost-cloudbackup',
             'min_free_bytes' => 2147483648,
             'notify_from' => '',

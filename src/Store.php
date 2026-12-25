@@ -16,7 +16,7 @@ final class Store
 
     public static function blank(): array
     {
-        return ['version' => 1, 'destinations' => [], 'jobs' => [], 'history' => [], 'manual_runs' => []];
+        return ['version' => 1, 'destinations' => [], 'jobs' => [], 'history' => [], 'manual_runs' => [], 'catalog' => [], 'restore' => null, 'restore_runs' => []];
     }
 
     public static function read(string $user): array
@@ -30,7 +30,10 @@ final class Store
             throw new \RuntimeException("Settings file for $user is damaged.");
         }
         $doc += self::blank();
-        foreach (['destinations', 'jobs', 'history', 'manual_runs'] as $k) {
+        if (!is_array($doc['restore'])) {
+            $doc['restore'] = null;
+        }
+        foreach (['destinations', 'jobs', 'history', 'manual_runs', 'catalog', 'restore_runs'] as $k) {
             if (!is_array($doc[$k])) {
                 $doc[$k] = [];
             }

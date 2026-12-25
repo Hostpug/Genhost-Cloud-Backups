@@ -33,6 +33,14 @@ final class Engine
                     return 1;
                 }
                 return 0;
+            case 'restore':
+                try {
+                    Restore::run((string) ($argv[2] ?? ''), (string) ($argv[3] ?? ''));
+                } catch (\Throwable $e) {
+                    Log::internal($e, 'restore');
+                    return 1;
+                }
+                return 0;
             case 'worker':
                 try {
                     Cron::worker(max(1, (int) ($argv[2] ?? 1)));
@@ -54,7 +62,7 @@ final class Engine
             case 'check':
                 return self::check();
         }
-        fwrite(STDERR, "Usage: engine.php api USER | run USER JOB [manual] | worker N | cron | init | check\n");
+        fwrite(STDERR, "Usage: engine.php api USER | run USER JOB [manual] | restore USER ID | worker N | cron | init | check\n");
         return 2;
     }
 

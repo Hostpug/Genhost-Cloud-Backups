@@ -109,7 +109,7 @@ Edit `/etc/genhost-cloudbackup/config.json`:
 ```
 
 Other settings (defaults in `src/Config.php`): `brand`, `allow_plain_ftp` (false), `max_destinations` (5),
-`max_jobs` (5), `max_retention` (30), `max_parallel` (1), `manual_runs_per_day` (3),
+`max_jobs` (5), `max_retention` (30), `max_parallel` (1), `manual_runs_per_day` (3), `restores_per_day` (5),
 `staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`.
 
 ## Restoring
@@ -120,6 +120,30 @@ Uploaded file names:
 
 Retention deletes only the files this job uploaded (they are recorded per job), so backups the customer put in the same folder by hand are never deleted.
 
+### Restore tab (customers, from cPanel)
+The Restore tab lists the account's backups found in each storage **right now** (read live from the
+storage; only files named like this account's backups). A backup deleted in the storage disappears from
+the list and stops counting towards a job's retention. Adding the same storage again (e.g. after a
+disaster) indexes the backups already in it; the save message says how many were found.
+
+For each backup the customer can:
+- **Restore**: full account → website files/e-mail (home folder) and/or MySQL databases; home-folder
+  backup → files; database backup → databases. Files go into a new folder
+  (`~/cloudbackup-restores/restore-YYYYMMDD-HHMMSS`, default) or back to their original place.
+- **Copy to home folder**: puts the archive in `~/cloudbackup-restores/` (counts against their quota).
+
+How it stays safe (the archive is untrusted: the customer controls the storage):
+- Root only downloads into the root-only staging folder, lists the archive (`tar -t`) and copies single
+  members out (`tar -O`). Root never extracts it onto the disk.
+- Files are extracted by `tar` running **as the customer** (`runuser`), so only where the account may write.
+- Databases: only names cPanel lists for the account (a missing one is re-created through UAPI
+  `Mysql::create_database`, which enforces the prefix). Root creates a temporary MySQL user over stdin
+  (no password in the process list) with rights on exactly those databases (`_`/`%` escaped), the
+  `mysql` client runs **as the customer** with `--local-infile=0`, and the user is dropped afterwards.
+  `DEFINER=` clauses are removed from dumps so triggers/views import without SUPER.
+- E-mail accounts, DNS zones and cPanel settings are not restored here: use `restorepkg` (below).
+
+### Restoring by hand (admins)
 - **Full account** (made by `pkgacct`): copy the file to the server (e.g. `/home`) and run
   `/scripts/restorepkg /home/backup-12.25.2026_00-09-01_USER.tar.gz`,
   or use WHM → Transfers → Restore a Full Backup/cpmove File.
@@ -132,10 +156,13 @@ Retention deletes only the files this job uploaded (they are recorded per job), 
 php tests/run.php
 ```
 
-123 checks: encryption and tamper detection, validation, the SSRF guard, AWS SigV4 against Amazon's
+167 checks: encryption and tamper detection, validation, the SSRF guard, AWS SigV4 against Amazon's
 published test vectors, schedules, log redaction, and end-to-end runs against a local fake S3 (signature
 checked, multipart), Google Drive (resumable, with a simulated mid-upload failure), OneDrive (upload
-session, no token on upload URL) and the real relay (forged state, double callback, single-use claim).
+session, no token on upload URL) and the real relay (forged state, double callback, single-use claim),
+plus the Restore tab: live index, deleted files dropping off, re-index on re-add, and restores from a real
+pkgacct-style archive (files as the customer, temporary MySQL user, DEFINER removal, downloads from S3,
+Google Drive and OneDrive's pre-authorised URL).
 
 FTP/FTPS/SFTP have no automated test yet: check them by hand on the first server.
 
@@ -144,5 +171,7 @@ FTP/FTPS/SFTP have no automated test yet: check them by hand on the first server
 - The AdminBin `allowed_parents=/usr/local/cpanel/cpanel` line lets cPanel's page call it (if calls fail
   with "not available", remove that line and report it).
 - `whmapi1 verify_user_has_feature` answers as expected; Feature Manager shows "GenHost Cloud Backups".
-- A full backup, a home-folder backup and a database backup each upload and restore.
+- A full backup, a home-folder backup and a database backup each upload and restore from the Restore tab
+  (check the inner layout of a real pkgacct archive: `cpmove-USER/homedir/` or `homedir.tar`, and
+  `cpmove-USER/mysql/DB.sql`), and root's `mysql` client works from the engine (uses `/root/.my.cnf`).
 - An SFTP and an FTPS destination save and upload.

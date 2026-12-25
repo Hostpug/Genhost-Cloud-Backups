@@ -4,6 +4,8 @@
 declare(strict_types=1);
 
 use GenHost\CloudBackup\Api;
+use GenHost\CloudBackup\Catalog;
+use GenHost\CloudBackup\Restore;
 use GenHost\CloudBackup\Config;
 use GenHost\CloudBackup\Crypto;
 use GenHost\CloudBackup\Dest\S3;
@@ -19,7 +21,7 @@ use GenHost\CloudBackup\UserError;
 use GenHost\CloudBackup\Validate;
 
 $T = str_replace('\\', '/', sys_get_temp_dir()) . '/gcb-test-' . bin2hex(random_bytes(4));
-foreach (['data', 'etc', 'staging', 'fake', 'relaydata', 'sys/var/cpanel/users', 'sys/var/cpanel/suspended', 'sys/etc'] as $d) {
+foreach (['data', 'etc', 'staging', 'fake', 'relaydata', 'sys/var/cpanel/users', 'sys/var/cpanel/suspended', 'sys/etc', 'home/alice', 'build'] as $d) {
     mkdir("$T/$d", 0700, true);
 }
 foreach (['alice', 'bob', 'carol', 'failuser'] as $u) {
@@ -45,6 +47,13 @@ $env = [
     'GCB_CMD_MYSQLDUMP' => json_encode([$PHP, $fakes, 'mysqldump']),
     'GCB_CMD_SENDMAIL' => json_encode([$PHP, $fakes, 'sendmail']),
     'GCB_CMD_TAR' => json_encode(['tar']),
+    'GCB_CMD_RUNUSER' => json_encode([$PHP, $fakes, 'runuser']),
+    'GCB_CMD_MYSQL' => json_encode([$PHP, $fakes, 'mysql']),
+    'GCB_CMD_MKDIR' => json_encode([$PHP, $fakes, 'mkdir']),
+    'GCB_CMD_MKTEMP' => json_encode([$PHP, $fakes, 'mktemp']),
+    'GCB_CMD_DD' => json_encode([$PHP, $fakes, 'dd']),
+    'GCB_CMD_RM' => json_encode([$PHP, $fakes, 'rm']),
+    'FAKE_HOME_MAP' => "$T/home",
     'GCB_EP_GOOGLE_AUTH' => 'https://accounts.example/auth',
     'GCB_EP_GOOGLE_TOKEN' => "http://127.0.0.1:$portCloud/token",
     'GCB_EP_GOOGLE_API' => "http://127.0.0.1:$portCloud/google",
@@ -72,6 +81,7 @@ file_put_contents("$T/etc/config.json", json_encode([
     'min_free_bytes' => 1,
     'max_retention' => 30,
     'manual_runs_per_day' => 3,
+    'restores_per_day' => 20,
 ]));
 
 require __DIR__ . '/../src/bootstrap.php';
@@ -233,6 +243,17 @@ $cloud = startServer(__DIR__, $portCloud, __DIR__ . '/fake_cloud.php');
 $relay = startServer(dirname(__DIR__) . '/relay', $portRelay, null);
 
 try {
+    // --- backup names the Restore tab recognises
+    $p = Catalog::parse('alice', 'backup-12.25.2026_00-09-01_alice.tar.gz');
+    check('catalog reads a full backup name', $p !== null && $p['type'] === 'full' && date('Y-m-d H:i:s', $p['t']) === '2026-12-25 00:09:01');
+    check('catalog reads home folder and database names', (Catalog::parse('alice', 'homedir-alice-2026-12-25_00-09-01.tar.gz')['type'] ?? '') === 'homedir' && (Catalog::parse('alice', 'mysql-alice-2026-12-25_00-09-01.tar.gz')['type'] ?? '') === 'databases');
+    check('catalog reads 1.0.0 names', (Catalog::parse('alice', 'genhost_alice_4059053863374a50_full_20261225-000901.tar.gz')['type'] ?? '') === 'full');
+    check('catalog ignores other accounts and other files', Catalog::parse('alice', 'backup-12.25.2026_00-09-01_bob.tar.gz') === null && Catalog::parse('alice', 'notes.txt') === null
+        && Catalog::parse('alice', 'backup-12.25.2026_00-09-01_alicex.tar.gz') === null && Catalog::parse('alice', "backup-12.25.2026_00-09-01_alice.tar.gz\n") === null
+        && Catalog::parse('alice', 'backup-13.45.2026_00-09-01_alice.tar.gz') === null);
+    $sizes = \GenHost\CloudBackup\Dest\Ftp::parseLongList("-rw-r--r--    1 root     root      12345 Dec 25 00:09 backup-12.25.2026_00-09-01_alice.tar.gz\r\ndrwxr-xr-x 2 root root 4096 Dec 25 00:09 sub\r\n12-25-26  12:09AM              777 mysql-alice-2026-12-25_00-09-01.tar.gz\n");
+    check('FTP/SFTP long listing gives sizes (Unix and IIS styles, folders skipped)', $sizes === ['backup-12.25.2026_00-09-01_alice.tar.gz' => 12345, 'mysql-alice-2026-12-25_00-09-01.tar.gz' => 777], json_encode($sizes));
+
     // --- access control
     check('feature off -> refused', throws(fn () => api('carol', 'status'), 'not included'));
     check('unknown account -> refused', throws(fn () => api('nobody2', 'status'), 'Unknown account'));
@@ -307,6 +328,78 @@ try {
     Runner::run('alice', $dbjob['id'], true);
     $doc = Store::read('alice');
     check('database backup succeeded', ($doc['jobs'][$dbjob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$dbjob['id']]['last_message'] ?? ''));
+
+    // --- Restore tab: the list comes from the storage itself
+    file_put_contents("$T/build/notes.txt", 'x');
+    @mkdir("$T/build/cpmove-alice/homedir/public_html", 0777, true);
+    @mkdir("$T/build/cpmove-alice/mysql", 0777, true);
+    file_put_contents("$T/build/cpmove-alice/homedir/public_html/index.html", '<h1>restored site</h1>');
+    file_put_contents("$T/build/cpmove-alice/mysql/alice_wp.sql", "CREATE DEFINER=`alice_old`@`localhost` TRIGGER t1 BEFORE INSERT ON t FOR EACH ROW SET NEW.id = 1;\n/*!50013 DEFINER=`alice_old`@`localhost` SQL SECURITY DEFINER */\nINSERT INTO t VALUES (1);\n");
+    file_put_contents("$T/build/cpmove-alice/mysql/alice_gone.sql", "CREATE TABLE g (id int);\n");
+    file_put_contents("$T/build/cpmove-alice/mysql/bob_x.sql", "CREATE TABLE b (id int);\n");
+    $tr = \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/full.tar.gz", '-C', "$T/build", 'cpmove-alice']);
+    check('test archive built', $tr['code'] === 0 && filesize("$T/build/full.tar.gz") > 0, $tr['err']);
+    $fullName = 'backup-12.20.2026_01-00-00_alice.tar.gz';
+    copy("$T/build/full.tar.gz", "$T/fake/s3/" . rawurlencode("site/$fullName"));
+    copy("$T/build/full.tar.gz", "$T/fake/s3/" . rawurlencode('site/backup-12.20.2026_01-00-00_bob.tar.gz'));
+    $list = api('alice', 'backups_list', ['dest_id' => $s3id, 'refresh' => true]);
+    $names = array_column($list['files'], 'name');
+    check('Restore tab lists the backup found in the storage, with its size', in_array($fullName, $names, true) && in_array(filesize("$T/build/full.tar.gz"), array_map(static fn ($f) => $f['size'], Store::read('alice')['catalog'][$s3id]['files']), true), json_encode($names));
+    check('Restore tab hides other accounts\' backups and other files', !preg_grep('/bob|my-own-file|notes/', $names));
+    check('newest backup first', $list['files'][0]['name'] !== $fullName && $list['files'][count($list['files']) - 1]['name'] === 'backup-1.1.2026_00-00-00_alice.tar.gz', json_encode($names));
+    $jobUploads = Store::read('alice')['jobs'][$job['id']]['uploads'];
+    unlink("$T/fake/s3/" . rawurlencode('site/' . $jobUploads[0]['name']));
+    $names = array_column(api('alice', 'backups_list', ['dest_id' => $s3id])['files'], 'name');
+    check('a backup deleted in the storage disappears from the list', !in_array($jobUploads[0]['name'], $names, true));
+    check('...and no longer counts towards the job\'s retention', count(Store::read('alice')['jobs'][$job['id']]['uploads']) === 1);
+    $r = api('alice', 'dest_save', ['type' => 's3', 'label' => 'Same S3 again', 'settings' => $s3['settings'], 'secrets' => ['access_key' => 'AKIDTESTKEY12345', 'secret_key' => 'test/Secret+Key=123']]);
+    $s3id2 = $r['destination']['id'];
+    check('adding the same storage again finds (re-indexes) the backups already there', strpos($r['message'], 'Found ' . count($names) . ' existing backup') !== false && count(Store::read('alice')['catalog'][$s3id2]['files']) === count($names), $r['message']);
+
+    // --- restore: checks before anything runs
+    $fullId = 'site/' . $fullName;
+    check('restore of a file that is not this account\'s backup is refused', throws(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => 'site/backup-12.20.2026_01-00-00_bob.tar.gz', 'mode' => 'download']), 'no longer in the storage'));
+    check('restore of databases needs confirmation', throws(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'restore', 'files' => true, 'databases' => true]), 'confirm'));
+    check('bob cannot restore from alice\'s storage', throws(fn () => api('bob', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'download']), 'not found'));
+
+    // --- restore: files into a new folder + databases
+    $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'restore', 'files' => true, 'databases' => true, 'target' => 'new', 'confirm' => true]);
+    check('a second restore cannot start while one is waiting', throws(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'download']), 'already waiting'));
+    Restore::run('alice', $rs['id']);
+    $rd = Store::read('alice')['restore'];
+    $restored = glob("$T/home/alice/cloudbackup-restores/restore-*/public_html/index.html");
+    check('full backup: website files restored into a new folder', $restored && file_get_contents($restored[0]) === '<h1>restored site</h1>', json_encode($rd));
+    $mlog = (string) @file_get_contents("$T/fake/mysql.log");
+    check('a temporary MySQL user is created over stdin, limited to the account\'s databases (with _ escaped)', (bool) preg_match("/CREATE USER 'gcbr_[0-9a-f]{16}'@'localhost'/", $mlog) && strpos($mlog, 'ON `alice\\_wp`.*') !== false && strpos($mlog, 'bob') === false, $mlog);
+    check('database imported as the customer through that temporary user', (bool) preg_match('/IMPORT alice_wp as gcbr_[0-9a-f]{16}/', $mlog));
+    check('DEFINER clauses removed from the dump', strpos($mlog, 'CREATE  TRIGGER t1') !== false || strpos($mlog, 'CREATE TRIGGER t1') !== false ? strpos($mlog, 'alice_old') === false : false, $mlog);
+    check('temporary MySQL user removed afterwards', (bool) preg_match("/DROP USER IF EXISTS 'gcbr_[0-9a-f]{16}'@'localhost'/", $mlog));
+    check('a missing database is created again through cPanel', strpos((string) @file_get_contents("$T/fake/uapi.log"), 'create_database alice_gone') !== false && strpos($mlog, 'IMPORT alice_gone') !== false);
+    check('a database of another account is not restored', strpos($mlog, 'IMPORT bob_x') === false && $rd['status'] === 'warning' && strpos($rd['message'], 'bob_x') !== false, $rd['message']);
+    check('the private login folder is removed', !glob("$T/home/alice/.gcb-restore-*"));
+    check('files are extracted by tar running as the customer', (bool) preg_match('/^alice .*tar -xzf - -C/m', (string) file_get_contents("$T/fake/runuser.log")));
+    check('restore staging cleaned up', count(glob("$T/staging/*")) === 0);
+    check('restore shown in activity', strpos((string) (Store::read('alice')['history'][0]['label'] ?? ''), 'Restore: ' . $fullName) === 0);
+    check('status shows the last restore', (api('alice', 'status')['restore']['name'] ?? '') === $fullName);
+
+    // --- copy to home folder, and home-folder restore to the original place
+    $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'download']);
+    Restore::run('alice', $rs['id']);
+    check('copy to home folder writes the backup file into ~/cloudbackup-restores', is_file("$T/home/alice/cloudbackup-restores/$fullName") && filesize("$T/home/alice/cloudbackup-restores/$fullName") === filesize("$T/build/full.tar.gz"), json_encode(Store::read('alice')['restore']));
+    @mkdir("$T/build/hd/public_html", 0777, true);
+    file_put_contents("$T/build/hd/public_html/home.txt", 'home restore');
+    \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/hd.tar.gz", '-C', "$T/build/hd", '.']);
+    $hdName = 'homedir-alice-2026-12-21_02-00-00.tar.gz';
+    copy("$T/build/hd.tar.gz", "$T/fake/s3/" . rawurlencode("site/$hdName"));
+    check('home folder restore to the original place needs confirmation', throws(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$hdName", 'mode' => 'restore', 'target' => 'original']), 'confirm'));
+    $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$hdName", 'mode' => 'restore', 'target' => 'original', 'confirm' => true]);
+    Restore::run('alice', $rs['id']);
+    check('home folder backup restored to the original place', (string) @file_get_contents("$T/home/alice/public_html/home.txt") === 'home restore', json_encode(Store::read('alice')['restore']));
+    unlink("$T/fake/s3/" . rawurlencode("site/$hdName"));
+    unlink("$T/fake/s3/" . rawurlencode("site/$fullName"));
+    unlink("$T/fake/s3/" . rawurlencode('site/backup-12.20.2026_01-00-00_bob.tar.gz'));
+    api('alice', 'dest_delete', ['id' => $s3id2]);
+    check('deleting a storage also forgets its list', !isset(Store::read('alice')['catalog'][$s3id2]));
 
     // --- failing backup
     file_put_contents("$T/data/users/failuser.json", json_encode(Store::blank()));
@@ -393,6 +486,12 @@ try {
     Runner::run('alice', $gjob['id'], false);
     check('Drive retention deleted the older backup', in_array('g:delete', fakeState()['events'], true));
 
+    $gl = api('alice', 'backups_list', ['dest_id' => $gid]);
+    check('Drive backups listed with sizes', count($gl['files']) === 1 && $gl['files'][0]['size_text'] === '1.0 MB', json_encode($gl));
+    $rs = api('alice', 'restore_start', ['dest_id' => $gid, 'file_id' => $gl['files'][0]['id'], 'mode' => 'download']);
+    Restore::run('alice', $rs['id']);
+    check('Drive backup downloaded into the home folder', is_file("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']) && filesize("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']) === 1048576 && in_array('g:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
+
     // revoked access -> reconnect needed
     Store::update('alice', function (array &$d) use ($gid) { $d['destinations'][$gid]['secrets']['refresh_token'] = Factory::encrypt('alice', $gid, 'refresh_token', 'revoked'); });
     $t = api('alice', 'dest_test', ['id' => $gid]);
@@ -411,6 +510,11 @@ try {
     $doc = Store::read('alice');
     check('OneDrive chunked upload succeeded (no token sent to upload URL)', ($doc['jobs'][$ojob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$ojob['id']]['last_message'] ?? ''));
     check('OneDrive file has full size', in_array(3 * 1048576, array_column(fakeState()['files'], 'size'), true));
+
+    $ol = api('alice', 'backups_list', ['dest_id' => $oid]);
+    $rs = api('alice', 'restore_start', ['dest_id' => $oid, 'file_id' => $ol['files'][0]['id'], 'mode' => 'download']);
+    Restore::run('alice', $rs['id']);
+    check('OneDrive backup downloaded through its pre-authorised URL (no token sent)', is_file("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']) && filesize("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']) === 3 * 1048576 && in_array('o:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
 
     // denied sign-in
     $start = api('alice', 'oauth_start', ['provider' => 'onedrive', 'reconnect' => $oid]);

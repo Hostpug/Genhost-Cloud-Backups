@@ -234,6 +234,52 @@ final class Ftp implements Destination
         return $out;
     }
 
+    /**
+     * File sizes from a long directory listing (Unix "ls -l" style, which SFTP and most FTP
+     * servers send, or the Windows/IIS style). Files it cannot read are simply left out.
+     * @return array<string,int> name => size
+     */
+    public function listSizes(): array
+    {
+        $r = $this->curl($this->dirUrl(), []);
+        if (!$r['ok']) {
+            return [];
+        }
+        return self::parseLongList($r['body']);
+    }
+
+    /** @return array<string,int> */
+    public static function parseLongList(string $body): array
+    {
+        $out = [];
+        foreach (preg_split('/\r?\n/', $body) ?: [] as $line) {
+            if (preg_match('/^-\S{9}\S*\s+\d+\s+\S+\s+\S+\s+(\d+)\s+\w{3}\s+\d{1,2}\s+[\d:]{4,5}\s+(.+)$/D', $line, $m)) {
+                $out[$m[2]] = (int) $m[1];
+            } elseif (preg_match('/^\d{2}-\d{2}-\d{2,4}\s+\d{1,2}:\d{2}(?:AM|PM)?\s+(\d+)\s+(.+)$/Di', $line, $m)) {
+                $out[$m[2]] = (int) $m[1];
+            }
+        }
+        return $out;
+    }
+
+    public function download(string $id, string $localPath): void
+    {
+        if (!preg_match('/^[A-Za-z0-9._-]{1,200}$/D', $id) || $id === '.' || $id === '..') {
+            throw new UserError('Invalid file name.');
+        }
+        Net::retry(function () use ($id, $localPath): void {
+            $fh = fopen($localPath, 'wb');
+            try {
+                $r = $this->curl($this->dirUrl() . rawurlencode($id), [CURLOPT_RETURNTRANSFER => false, CURLOPT_FILE => $fh, CURLOPT_TIMEOUT => 0, CURLOPT_FTP_CREATE_MISSING_DIRS => CURLFTP_CREATE_DIR_NONE]);
+            } finally {
+                fclose($fh);
+            }
+            if (!$r['ok']) {
+                throw new NetError($this->failText('Download', $r['error']));
+            }
+        }, 3);
+    }
+
     public function delete(string $id): void
     {
         if (!preg_match('/^[A-Za-z0-9._-]{1,200}$/D', $id) || $id === '.' || $id === '..') {

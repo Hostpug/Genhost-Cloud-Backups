@@ -51,6 +51,16 @@ final class Sys
                 return ['/usr/local/cpanel/bin/uapi'];
             case 'pkgacct':
                 return ['/usr/local/cpanel/scripts/pkgacct'];
+            case 'mysql':
+                return [self::which(['/usr/bin/mysql', '/usr/bin/mariadb', '/usr/local/bin/mysql'])];
+            case 'mkdir':
+                return [self::which(['/bin/mkdir', '/usr/bin/mkdir'])];
+            case 'mktemp':
+                return [self::which(['/bin/mktemp', '/usr/bin/mktemp'])];
+            case 'dd':
+                return [self::which(['/bin/dd', '/usr/bin/dd'])];
+            case 'rm':
+                return [self::which(['/bin/rm', '/usr/bin/rm'])];
             case 'mysqldump':
                 return [self::which(['/usr/bin/mysqldump', '/usr/bin/mariadb-dump', '/usr/local/bin/mysqldump'])];
             case 'tar':
@@ -89,10 +99,10 @@ final class Sys
      * @param list<string> $argv
      * @return array{code:int,out:string,err:string}
      */
-    public static function run(array $argv, ?string $stdin = null, ?string $stdoutFile = null, int $timeout = 0, array $env = []): array
+    public static function run(array $argv, ?string $stdin = null, ?string $stdoutFile = null, int $timeout = 0, array $env = [], ?string $stdinFile = null): array
     {
         $desc = [
-            0 => $stdin === null ? ['file', self::devNull(), 'r'] : ['pipe', 'r'],
+            0 => $stdinFile !== null ? ['file', $stdinFile, 'r'] : ($stdin === null ? ['file', self::devNull(), 'r'] : ['pipe', 'r']),
             1 => $stdoutFile !== null ? ['file', $stdoutFile, 'w'] : ['pipe', 'w'],
             2 => ['pipe', 'w'],
         ];
@@ -168,6 +178,39 @@ final class Sys
             }
         }
         return ['code' => proc_close($proc), 'out' => $out, 'err' => $err];
+    }
+
+    /**
+     * Run a command AS the cPanel user (never as root): whatever it reads or writes is limited
+     * to what that account may touch. Used for everything that handles restored data.
+     * @param list<string> $argv
+     * @return array{code:int,out:string,err:string}
+     */
+    public static function asUser(string $user, array $argv, ?string $stdin = null, ?string $stdinFile = null, ?string $stdoutFile = null): array
+    {
+        if (!self::userExists($user)) {
+            throw new UserError('Unknown account.');
+        }
+        return self::run(array_merge(Sys::lowPriority(), self::cmd('runuser'), ['-u', $user, '--'], $argv), $stdin, $stdoutFile, 0, ['HOME' => self::homedir($user)], $stdinFile);
+    }
+
+    /**
+     * Call cPanel's UAPI as the account (cPanel itself checks ownership and naming rules).
+     * Never pass secrets here: arguments are visible in the process list.
+     */
+    public static function uapi(string $user, string $module, string $function, array $args = []): array
+    {
+        $argv = array_merge(self::cmd('uapi'), ['--output=json', '--user=' . $user, $module, $function]);
+        foreach ($args as $k => $v) {
+            $argv[] = $k . '=' . $v;
+        }
+        $r = self::run($argv, null, null, 300);
+        $j = json_decode($r['out'], true);
+        if (!is_array($j) || empty($j['result']['status'])) {
+            $err = is_array($j) ? implode(' ', array_map('strval', (array) ($j['result']['errors'] ?? []))) : '';
+            throw new UserError("cPanel could not do $module::$function" . ($err !== '' ? ': ' . substr($err, 0, 300) : '.'));
+        }
+        return is_array($j['result']['data'] ?? null) ? $j['result']['data'] : [];
     }
 
     /** Start a detached background process (its own session, no terminal, output discarded). */

@@ -60,7 +60,8 @@ final class Net
 
     /**
      * @param list<string> $headers "Name: value" lines
-     * @param array{timeout?:int,resolve?:list<string>,max_body?:int} $opt
+     * @param array{timeout?:int,resolve?:list<string>,max_body?:int,sink?:resource} $opt
+     *        sink: write a successful (2xx) body to this file handle instead of returning it
      * @return array{status:int,headers:array<string,string>,body:string}
      */
     public static function http(string $method, string $url, array $headers = [], ?string $body = null, array $opt = []): array
@@ -76,6 +77,7 @@ final class Net
         $respHeaders = [];
         $buf = '';
         $max = $opt['max_body'] ?? 16 * 1048576;
+        $sink = $opt['sink'] ?? null;
         $ch = curl_init($url);
         curl_setopt_array($ch, self::baseOptions() + [
             CURLOPT_CUSTOMREQUEST => $method,
@@ -91,7 +93,14 @@ final class Net
                 }
                 return strlen($line);
             },
-            CURLOPT_WRITEFUNCTION => static function ($ch, string $data) use (&$buf, $max): int {
+            CURLOPT_WRITEFUNCTION => static function ($ch, string $data) use (&$buf, $max, $sink): int {
+                if ($sink !== null) {
+                    $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
+                    if ($code >= 200 && $code < 300) {
+                        $n = fwrite($sink, $data);
+                        return $n === false ? 0 : $n;
+                    }
+                }
                 if (strlen($buf) + strlen($data) > $max) {
                     return 0;
                 }

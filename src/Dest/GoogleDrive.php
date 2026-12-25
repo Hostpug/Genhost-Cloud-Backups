@@ -139,7 +139,7 @@ final class GoogleDrive extends OAuthDrive
         $out = [];
         $pageToken = '';
         for ($page = 0; $page < 50; $page++) {
-            $q = ['q' => "'$folder' in parents and trashed = false", 'fields' => 'nextPageToken,files(id,name)', 'pageSize' => '1000', 'spaces' => 'drive'];
+            $q = ['q' => "'$folder' in parents and trashed = false", 'fields' => 'nextPageToken,files(id,name,size)', 'pageSize' => '1000', 'spaces' => 'drive'];
             if ($pageToken !== '') {
                 $q['pageToken'] = $pageToken;
             }
@@ -149,7 +149,8 @@ final class GoogleDrive extends OAuthDrive
             }
             foreach ((array) ($r['json']['files'] ?? []) as $f) {
                 if (is_string($f['id'] ?? null) && is_string($f['name'] ?? null)) {
-                    $out[] = ['id' => $f['id'], 'name' => $f['name']];
+                    $size = $f['size'] ?? null;
+                    $out[] = ['id' => $f['id'], 'name' => $f['name'], 'size' => (is_string($size) && ctype_digit($size)) || is_int($size) ? (int) $size : null];
                 }
             }
             $pageToken = (string) ($r['json']['nextPageToken'] ?? '');
@@ -158,6 +159,14 @@ final class GoogleDrive extends OAuthDrive
             }
         }
         return $out;
+    }
+
+    public function download(string $id, string $localPath): void
+    {
+        if (!preg_match('/^[A-Za-z0-9_-]{10,200}$/D', $id)) {
+            throw new UserError('Invalid file id.');
+        }
+        $this->fetchTo($this->base() . '/drive/v3/files/' . $id . '?alt=media', $localPath, 'Downloading');
     }
 
     public function delete(string $id): void

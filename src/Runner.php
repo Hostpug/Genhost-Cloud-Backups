@@ -148,6 +148,12 @@ final class Runner
                     }
                 });
             }
+            // Refresh the list on the Restore tab (also drops files deleted in the storage).
+            try {
+                Catalog::scan($user, (string) $destRec['id'], $dest);
+            } catch (\Throwable $e) {
+                Log::warn("catalog after run $user/$jobId: " . $e->getMessage());
+            }
             $status = 'success';
             $message = "Uploaded $name (" . self::human($size) . ')';
             if ($deleted > 0) {
@@ -231,8 +237,8 @@ final class Runner
         }
     }
 
-    /** @return resource */
-    private static function acquireSlot()
+    /** @return resource a server-wide slot (at most max_parallel backups/restores at once) */
+    public static function acquireSlot()
     {
         $max = max(1, Config::int('max_parallel'));
         $deadline = time() + 12 * 3600;

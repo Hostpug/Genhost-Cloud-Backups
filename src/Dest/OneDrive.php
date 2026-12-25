@@ -128,7 +128,7 @@ final class OneDrive extends OAuthDrive
 
     public function listFiles(): array
     {
-        $url = $this->folderPath() . '/children?$select=id,name&$top=200';
+        $url = $this->folderPath() . '/children?$select=id,name,size&$top=200';
         $out = [];
         for ($page = 0; $page < 100 && $url !== ''; $page++) {
             $r = $this->api('GET', $url);
@@ -140,7 +140,7 @@ final class OneDrive extends OAuthDrive
             }
             foreach ((array) ($r['json']['value'] ?? []) as $f) {
                 if (is_string($f['id'] ?? null) && is_string($f['name'] ?? null)) {
-                    $out[] = ['id' => $f['id'], 'name' => $f['name']];
+                    $out[] = ['id' => $f['id'], 'name' => $f['name'], 'size' => is_int($f['size'] ?? null) ? $f['size'] : null];
                 }
             }
             $next = (string) ($r['json']['@odata.nextLink'] ?? '');
@@ -148,6 +148,31 @@ final class OneDrive extends OAuthDrive
             $url = strncmp($next, Endpoints::url('ms_graph') . '/', strlen(Endpoints::url('ms_graph')) + 1) === 0 ? $next : '';
         }
         return $out;
+    }
+
+    public function download(string $id, string $localPath): void
+    {
+        if (!preg_match('/^[A-Za-z0-9!._-]{1,200}$/D', $id)) {
+            throw new UserError('Invalid file id.');
+        }
+        // Graph answers with a redirect to a short-lived, pre-authorised download URL.
+        $r = $this->fetchTo(Endpoints::url('ms_graph') . '/me/drive/items/' . rawurlencode($id) . '/content', $localPath, 'Downloading');
+        if ($r['status'] === 200) {
+            return;
+        }
+        $loc = (string) ($r['headers']['location'] ?? '');
+        $https = strncmp($loc, 'https://', 8) === 0;
+        if (!$https && !(Net::testMode() && strncmp($loc, 'http://', 7) === 0)) {
+            throw new UserError('OneDrive returned an unexpected download address.');
+        }
+        $host = (string) parse_url($loc, PHP_URL_HOST);
+        $port = (int) (parse_url($loc, PHP_URL_PORT) ?: ($https ? 443 : 80));
+        $ip = Net::resolvePublic($host);
+        // The download URL carries its own authorisation: no Bearer token is sent to it.
+        $r = $this->fetchTo($loc, $localPath, 'Downloading', false, Net::pin($host, $port, $ip));
+        if ($r['status'] !== 200) {
+            throw new UserError('OneDrive did not send the file.');
+        }
     }
 
     public function delete(string $id): void

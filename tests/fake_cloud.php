@@ -116,7 +116,7 @@ if (strncmp($path, '/testbucket', 11) === 0) {
         foreach (glob("$dir/*") as $f) {
             $k = rawurldecode(basename($f));
             if (strpos($k, '.part.') === false && strncmp($k, (string) ($q['prefix'] ?? ''), strlen((string) ($q['prefix'] ?? ''))) === 0) {
-                $xml .= '<Contents><Key>' . htmlspecialchars($k, ENT_XML1) . '</Key></Contents>';
+                $xml .= '<Contents><Key>' . htmlspecialchars($k, ENT_XML1) . '</Key><Size>' . filesize($f) . '</Size></Contents>';
             }
         }
         out(200, $xml . '</ListBucketResult>');
@@ -154,6 +154,13 @@ if (strncmp($path, '/testbucket', 11) === 0) {
             unlink($pf);
         }
         out(204);
+    }
+    if ($method === 'GET') {
+        if (!is_file($file)) {
+            out(404, '<Error><Code>NoSuchKey</Code><Message>none</Message></Error>');
+        }
+        event('s3:get');
+        out(200, (string) file_get_contents($file));
     }
     if ($method === 'PUT') {
         file_put_contents($file, $body);
@@ -200,7 +207,7 @@ if (strncmp($path, '/google/', 8) === 0) {
                 return [308, '', ['Range: bytes=0-' . ($have - 1)]];
             }
             $id = 'file' . str_pad((string) (++$s['n']), 10, '0', STR_PAD_LEFT);
-            $s['files'][$id] = ['name' => $sess['name'], 'parent' => $sess['parent'], 'size' => $have];
+            $s['files'][$id] = ['name' => $sess['name'], 'parent' => $sess['parent'], 'size' => $have, 'path' => $file];
             unset($s['sessions'][$sid]);
             return [200, ['id' => $id, 'size' => (string) $have]];
         });
@@ -225,7 +232,7 @@ if (strncmp($path, '/google/', 8) === 0) {
             if (preg_match("#^'(\w+)' in parents#", $q, $m)) {
                 foreach ($s['files'] as $id => $f) {
                     if ($f['parent'] === $m[1]) {
-                        $out[] = ['id' => $id, 'name' => $f['name']];
+                        $out[] = ['id' => $id, 'name' => $f['name'], 'size' => (string) $f['size']];
                     }
                 }
             } elseif (preg_match("#name = '(.+?)' and mimeType#", $q, $m)) {
@@ -241,6 +248,14 @@ if (strncmp($path, '/google/', 8) === 0) {
     }
     if (preg_match('#^/google/drive/v3/files/(\w+)$#', $path, $m)) {
         $id = $m[1];
+        if ($method === 'GET' && ($_GET['alt'] ?? '') === 'media') {
+            $f = state(function (&$s) use ($id) { return $s['files'][$id] ?? null; });
+            if (!$f) {
+                out(404, ['error' => ['message' => 'not found']]);
+            }
+            event('g:download');
+            out(200, (string) file_get_contents($f['path']));
+        }
         if ($method === 'GET') {
             $ok = state(function (&$s) use ($id) { return isset($s['folders'][$id]); });
             out($ok ? 200 : 404, $ok ? ['id' => $id, 'trashed' => false] : ['error' => ['message' => 'not found']]);
@@ -284,13 +299,28 @@ if (strncmp($path, '/ms/', 4) === 0) {
                 return [202, ['nextExpectedRanges' => [$have . '-']]];
             }
             $id = 'ITEM' . (++$s['n']);
-            $s['files'][$id] = ['name' => $sess['name'], 'parent' => 'od:' . $sess['folder'], 'size' => $have];
+            $s['files'][$id] = ['name' => $sess['name'], 'parent' => 'od:' . $sess['folder'], 'size' => $have, 'path' => $file];
             unset($s['sessions'][$sid]);
             return [201, ['id' => $id, 'size' => $have]];
         });
         out($res[0], $res[1]);
     }
+    if (preg_match('#^/ms/download/(\w+)$#', $path, $m)) {
+        // Pre-authorised download URL: must NOT get the Bearer token.
+        if (isset($headers['authorization'])) {
+            out(400, ['error' => ['message' => 'download URL must not get a token']]);
+        }
+        $f = state(function (&$s) use ($m) { return $s['files'][$m[1]] ?? null; });
+        if (!$f) {
+            out(404, ['error' => ['message' => 'not found']]);
+        }
+        event('o:download');
+        out(200, (string) file_get_contents($f['path']));
+    }
     bearer();
+    if (preg_match('#^/ms/me/drive/items/(\w+)/content$#', $path, $m) && $method === 'GET') {
+        out(302, '', ["Location: $self/ms/download/" . $m[1]]);
+    }
     if ($path === '/ms/me/drive/special/approot' && $method === 'GET') {
         out(200, ['id' => 'approot']);
     }
@@ -310,7 +340,7 @@ if (strncmp($path, '/ms/', 4) === 0) {
             $out = [];
             foreach ($s['files'] as $id => $f) {
                 if ($f['parent'] === 'od:' . $folder) {
-                    $out[] = ['id' => $id, 'name' => $f['name']];
+                    $out[] = ['id' => $id, 'name' => $f['name'], 'size' => $f['size']];
                 }
             }
             return $out;

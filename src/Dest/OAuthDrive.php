@@ -77,6 +77,42 @@ abstract class OAuthDrive implements Destination
         }, 5);
     }
 
+    /**
+     * Authorised download into a file, with retries and one token refresh.
+     * Returns the response (headers) so a caller can follow a redirect itself.
+     */
+    protected function fetchTo(string $url, string $localPath, string $what, bool $auth = true, array $resolve = []): array
+    {
+        $refreshed = false;
+        return Net::retry(function () use ($url, $localPath, $what, $auth, $resolve, &$refreshed): array {
+            $fh = fopen($localPath, 'wb');
+            try {
+                $opt = ['timeout' => 0, 'sink' => $fh];
+                if ($resolve) {
+                    $opt['resolve'] = $resolve;
+                }
+                $r = Net::http('GET', $url, $auth ? ['Authorization: Bearer ' . $this->token()] : [], null, $opt);
+            } finally {
+                fclose($fh);
+            }
+            if ($auth && $r['status'] === 401 && !$refreshed) {
+                $refreshed = true;
+                $this->token(true);
+                throw new RetryableError('Access token expired.');
+            }
+            if ($r['status'] === 429 || $r['status'] >= 500) {
+                throw new RetryableError($this->errorText($r, 'The storage service is busy'));
+            }
+            if (in_array($r['status'], [301, 302, 303, 307, 308], true)) {
+                return $r;
+            }
+            if ($r['status'] !== 200) {
+                $this->fail($r, $what);
+            }
+            return $r;
+        }, 4);
+    }
+
     protected function errorText(array $r, string $what): string
     {
         $j = json_decode($r['body'], true);

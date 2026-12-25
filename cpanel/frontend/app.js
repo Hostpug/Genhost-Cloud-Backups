@@ -14,7 +14,9 @@
     var S = null;
     var refreshTimer = null;
     var inline = null; // set while the first-time setup shows forms inside the page instead of a dialog
-    var tab = ({ '#storage': 'storage', '#activity': 'activity' })[location.hash] || 'jobs';
+    var tab = ({ '#storage': 'storage', '#restore': 'restore', '#activity': 'activity' })[location.hash] || 'jobs';
+    var restoreDest = null;  // storage shown on the Restore tab
+    var restoreCache = {};   // dest id -> last list (shown at once; the storage is read again on open or Refresh)
 
     var KIND_NAMES = { gdrive: 'Google Drive', onedrive: 'OneDrive', s3: 'Amazon S3', ftp: 'FTP / FTPS', sftp: 'SFTP (SSH)' };
     var PROTO_NAMES = { ftps: 'FTPS (explicit TLS, port 21)', ftps_implicit: 'FTPS (implicit TLS, port 990)', sftp: 'SFTP (SSH, port 22)', ftp: 'FTP (not encrypted)' };
@@ -29,10 +31,13 @@
         ftp: '<svg viewBox="0 0 48 48"><rect x="6" y="7" width="36" height="15" rx="3" fill="#475569"/><rect x="6" y="26" width="36" height="15" rx="3" fill="#64748b"/><circle cx="13" cy="14.5" r="2.2" fill="#4ade80"/><circle cx="13" cy="33.5" r="2.2" fill="#4ade80"/><rect x="20" y="13" width="16" height="3" rx="1.5" fill="#cbd5e1"/><rect x="20" y="32" width="16" height="3" rx="1.5" fill="#cbd5e1"/></svg>',
         sftp: '<svg viewBox="0 0 48 48"><rect x="4" y="7" width="40" height="34" rx="5" fill="#0f172a"/><circle cx="10" cy="12.5" r="1.6" fill="#f87171"/><circle cx="15" cy="12.5" r="1.6" fill="#fbbf24"/><circle cx="20" cy="12.5" r="1.6" fill="#4ade80"/><path d="M12 22l6 5-6 5" stroke="#4ade80" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><rect x="22" y="30" width="13" height="3" rx="1.5" fill="#e2e8f0"/></svg>',
         logo: '<svg viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#1a5fd0"/><path fill="#fff" d="M35 34H15a7 7 0 0 1-.8-14A10 10 0 0 1 33.3 18 8 8 0 0 1 35 34z"/><path d="M24 31v-9m-4 4 4-4 4 4" stroke="#1a5fd0" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
         lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
         clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
         restore: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 4v4h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>'
+        plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
+        download: '<svg viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        refresh: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
     };
 
     // ------------------------------------------------------------ helpers
@@ -165,8 +170,15 @@
     }
 
     function busy(b, on, text) {
-        if (on) { b.dataset.text = b.textContent; b.textContent = text || 'Please wait\u2026'; b.disabled = true; }
-        else { b.textContent = b.dataset.text || b.textContent; b.disabled = false; }
+        // Keeps the button's own nodes (its icon too) and puts them back afterwards.
+        if (on) {
+            if (!b.gcbKids) { b.gcbKids = Array.prototype.slice.call(b.childNodes); }
+            b.textContent = text || 'Please wait\u2026';
+            b.disabled = true;
+        } else {
+            if (b.gcbKids) { b.textContent = ''; b.gcbKids.forEach(function (n) { b.appendChild(n); }); b.gcbKids = null; }
+            b.disabled = false;
+        }
     }
 
     function errorBox(form) {
@@ -215,7 +227,7 @@
 
     function scheduleRefresh() {
         clearTimeout(refreshTimer);
-        var active = S && S.jobs.some(function (j) { return j.state === 'running' || j.state === 'queued'; });
+        var active = S && (S.jobs.some(function (j) { return j.state === 'running' || j.state === 'queued'; }) || (S.restore && S.restore.state));
         if (active) { refreshTimer = setTimeout(load, 15000); }
     }
 
@@ -305,7 +317,7 @@
     }
 
     function renderTabs() {
-        var defs = [['jobs', 'Backup jobs', S.jobs.length], ['storage', 'Storage', S.destinations.length], ['activity', 'Activity', null]];
+        var defs = [['jobs', 'Backup jobs', S.jobs.length], ['storage', 'Storage', S.destinations.length], ['restore', 'Restore', null], ['activity', 'Activity', null]];
         var panel = el('div', { class: 'gcb-panel', role: 'tabpanel' });
         var nav = el('div', { class: 'gcb-tabs', role: 'tablist' });
         function show(id) {
@@ -317,7 +329,7 @@
                 b.setAttribute('aria-selected', on ? 'true' : 'false');
             });
             panel.textContent = '';
-            panel.appendChild(id === 'storage' ? renderStorage() : id === 'activity' ? renderActivity() : renderJobs());
+            panel.appendChild(id === 'storage' ? renderStorage() : id === 'restore' ? renderRestore() : id === 'activity' ? renderActivity() : renderJobs());
         }
         defs.forEach(function (d) {
             nav.appendChild(el('button', { type: 'button', class: 'gcb-tab', role: 'tab', 'data-tab': d[0], onclick: function () { show(d[0]); } },
@@ -418,6 +430,148 @@
                     el('td', { class: 'gcb-nowrap', text: h.size_text || '\u2013' }),
                     el('td', { class: 'gcb-small', text: h.message }));
             })))));
+    }
+
+    // ------------------------------------------------------------ restore
+
+    function iconBtn(text, ic, cls, onclick, attrs) {
+        var b = btn(text, cls, onclick, attrs);
+        b.insertBefore(icon(ic), b.firstChild);
+        return b;
+    }
+
+    function restoreBanner() {
+        var r = S.restore;
+        if (!r) { return null; }
+        var what = (r.mode === 'download' ? 'Copying ' : 'Restoring ') + r.name;
+        if (r.state) {
+            return el('div', { class: 'gcb-banner gcb-banner-run' }, el('span', { class: 'gcb-spin' }),
+                el('div', {}, el('strong', { text: what + (r.state === 'queued' ? ' (starting\u2026)' : '\u2026') }),
+                    el('span', { text: 'From ' + r.dest_label + '. You can leave this page; we will e-mail you when it is done.' })));
+        }
+        if (!r.status) { return null; }
+        var kind = r.status === 'success' ? 'ok' : r.status === 'warning' ? 'warn' : 'bad';
+        return el('div', { class: 'gcb-banner gcb-banner-' + kind },
+            el('div', {}, el('strong', { text: (r.status === 'success' ? 'Last restore finished' : r.status === 'warning' ? 'Last restore finished with problems' : 'Last restore failed') + (r.finished_text ? ' \u00b7 ' + r.finished_text : '') }),
+                el('span', { text: r.message })));
+    }
+
+    function renderRestore() {
+        var wrap = el('div', {});
+        if (!S.destinations.length) {
+            wrap.appendChild(panelHead('Restore', 'Restore files and databases from your backups.', null));
+            wrap.appendChild(el('div', { class: 'gcb-empty' }, el('strong', { text: 'No storage connected' }),
+                el('p', { text: 'Connect the storage that holds your backups. Backups already in it are found automatically.' }),
+                btn('Connect a storage', 'primary', chooseType)));
+            return wrap;
+        }
+        if (!restoreDest || !destById(restoreDest)) { restoreDest = S.destinations[0].id; }
+        var d = destById(restoreDest);
+        var body = el('div', {});
+        var refresh = iconBtn('Refresh', 'refresh', '', function () { loadList(true); });
+        wrap.appendChild(panelHead('Restore', 'Backups found in your storage right now. A backup deleted in the storage disappears from this list.', refresh));
+        var banner = restoreBanner();
+        if (banner) { wrap.appendChild(banner); }
+        if (S.destinations.length > 1) {
+            wrap.appendChild(el('div', { class: 'gcb-seg', role: 'group', 'aria-label': 'Storage' }, S.destinations.map(function (x) {
+                return el('button', { type: 'button', class: 'gcb-seg-btn' + (x.id === restoreDest ? ' gcb-seg-on' : ''), 'aria-pressed': x.id === restoreDest ? 'true' : 'false',
+                    onclick: function () { restoreDest = x.id; render(); } },
+                    el('span', { class: 'gcb-seg-ico' }, icon(kindOf(x))), x.label);
+            })));
+        }
+        wrap.appendChild(body);
+        var busyRestore = !!(S.restore && S.restore.state);
+
+        function draw(data, loading) {
+            body.textContent = '';
+            if (loading && !data) {
+                body.appendChild(el('div', { class: 'gcb-empty' }, el('span', { class: 'gcb-spin' }), el('p', { text: 'Reading the backups in ' + d.label + '\u2026' })));
+                return;
+            }
+            if (data.error) { body.appendChild(el('div', { class: 'gcb-alert gcb-alert-error', text: 'Could not read this storage: ' + data.error })); }
+            if (!data.files.length) {
+                body.appendChild(el('div', { class: 'gcb-empty' }, el('strong', { text: 'No backups of this account in ' + d.label }),
+                    el('p', { text: 'Backups appear here after a backup job has run, or when this storage already holds backups of this account.' })));
+            } else {
+                body.appendChild(el('div', { class: 'gcb-table-wrap' }, el('table', { class: 'gcb-table gcb-restore-table' },
+                    el('thead', {}, el('tr', {}, el('th', { text: 'Backup' }), el('th', { text: 'Date' }), el('th', { text: 'Size' }), el('th', { class: 'gcb-right', text: 'Actions' }))),
+                    el('tbody', {}, data.files.map(function (f) {
+                        return el('tr', {},
+                            el('td', {}, el('strong', { class: 'gcb-block', text: f.type_text }), el('span', { class: 'gcb-mono gcb-muted', text: f.name })),
+                            el('td', { class: 'gcb-nowrap', text: f.time_text }),
+                            el('td', { class: 'gcb-nowrap', text: f.size_text || '\u2013' }),
+                            el('td', { class: 'gcb-right' }, el('div', { class: 'gcb-row-actions' },
+                                iconBtn('Restore', 'restore', 'primary', function () { restoreForm(d, f); }, { disabled: busyRestore, title: busyRestore ? 'A restore is running' : null }),
+                                iconBtn('Copy to home folder', 'download', '', function () { copyToHome(d, f); }, { disabled: busyRestore }))));
+                    })))));
+            }
+            body.appendChild(el('p', { class: 'gcb-foot', text: (loading ? 'Checking the storage\u2026 ' : '') + (data.scanned_text ? 'Last checked: ' + data.scanned_text + '.' : '') }));
+        }
+
+        function loadList(force) {
+            var id = restoreDest;
+            draw(restoreCache[id] || null, true);
+            busy(refresh, true, 'Checking\u2026');
+            api('backups_list', { dest_id: id, refresh: !!force || !restoreCache[id] }).then(function (data) {
+                restoreCache[id] = data;
+                if (restoreDest === id && body.isConnected) { draw(data, false); }
+            }).catch(function (err) {
+                if (body.isConnected) { body.textContent = ''; body.appendChild(el('div', { class: 'gcb-alert gcb-alert-error', text: err.message })); }
+            }).then(function () { busy(refresh, false); });
+        }
+        // Read the storage when the tab is opened; automatic page refreshes reuse the last list.
+        loadList(!restoreCache[restoreDest]);
+        return wrap;
+    }
+
+    function restoreForm(d, f) {
+        var full = f.type === 'full';
+        var hasFiles = f.type !== 'databases';
+        var hasDbs = f.type !== 'homedir';
+        var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary gcb-btn-lg', text: 'Start restore' });
+        b.insertBefore(icon('restore'), b.firstChild);
+        var filesBox = full ? checkbox('files', 'Website files, e-mail and other files in the home folder', true) : null;
+        var dbBox = full ? checkbox('databases', 'MySQL databases', true) : null;
+        var targetNew = el('input', { type: 'radio', name: 'target', value: 'new', checked: true });
+        var targetOrig = el('input', { type: 'radio', name: 'target', value: 'original' });
+        var where = hasFiles ? el('div', { class: 'gcb-field' }, el('span', { class: 'gcb-field-label', text: 'Where should the files go?' }),
+            el('label', { class: 'gcb-radio' }, targetNew, el('span', {}, el('strong', { text: 'Into a new folder' }), el('small', { text: 'Safe: nothing is replaced. Files go to ~/cloudbackup-restores/restore-\u2026' }))),
+            el('label', { class: 'gcb-radio' }, targetOrig, el('span', {}, el('strong', { text: 'Back to their original place' }), el('small', { text: 'Current files with the same name are replaced by the backup copies.' })))) : null;
+        var dbNote = hasDbs ? el('div', { class: 'gcb-alert gcb-alert-warn', text: 'Databases: the tables in the backup replace the current tables with the same name. A database that no longer exists is created again.' }) : null;
+        var confirm = el('label', { class: 'gcb-check gcb-confirm' }, el('input', { type: 'checkbox', name: 'confirm' }), ' I understand that current files or databases may be replaced.');
+        function sync() {
+            var files = hasFiles && (!filesBox || filesBox.querySelector('input').checked);
+            var dbs = hasDbs && (!dbBox || dbBox.querySelector('input').checked);
+            if (where) { where.style.display = files ? '' : 'none'; }
+            if (dbNote) { dbNote.style.display = dbs ? '' : 'none'; }
+            var risky = dbs || (files && targetOrig.checked);
+            confirm.style.display = risky ? '' : 'none';
+            b.disabled = (!files && !dbs) || (risky && !confirm.querySelector('input').checked);
+        }
+        var form = el('form', { class: 'gcb-form', novalidate: true },
+            el('div', { class: 'gcb-restore-file' }, el('span', { class: 'gcb-icobox gcb-icobox-sm' }, icon(kindOf(d))),
+                el('div', {}, el('strong', { text: f.type_text + ' \u00b7 ' + f.time_text }), el('span', { class: 'gcb-mono gcb-muted', text: f.name + (f.size_text ? ' (' + f.size_text + ')' : '') }))),
+            full ? el('div', { class: 'gcb-field' }, el('span', { class: 'gcb-field-label', text: 'What to restore' }), filesBox, dbBox) : null,
+            where, dbNote, confirm,
+            full ? el('div', { class: 'gcb-note' }, icon('info'), el('span', { text: 'E-mail accounts, DNS zones and cPanel settings are not changed here. For a complete account restore, contact support: this file is in cPanel\u2019s own backup format.' })) : null,
+            el('div', { class: 'gcb-form-actions' }, btn('Cancel', '', function () { dlg.close(); }), b));
+        form.addEventListener('change', sync);
+        var dlg = modal('Restore backup', form);
+        sync();
+        submitForm(form, b, 'Starting\u2026', function (v) {
+            return api('restore_start', {
+                dest_id: d.id, file_id: f.id, mode: 'restore', target: v.target || 'new', confirm: !!v.confirm,
+                files: full ? !!v.files : hasFiles, databases: full ? !!v.databases : hasDbs
+            }).then(function (r) { dlg.close(); toast(r.message); load(); });
+        });
+        // submitForm re-enables the button after a failed try; keep the confirmation rule.
+        form.addEventListener('submit', function () { setTimeout(sync, 0); });
+    }
+
+    function copyToHome(d, f) {
+        confirmBox('Copy this backup to your home folder?', f.name + (f.size_text ? ' (' + f.size_text + ')' : '') + ' will be saved in ~/cloudbackup-restores. It uses disk space in your account; you can download it with File Manager.', 'Copy to home folder', 'primary', function () {
+            return api('restore_start', { dest_id: d.id, file_id: f.id, mode: 'download' }).then(function (r) { toast(r.message); load(); });
+        });
     }
 
     // ------------------------------------------------------------ destinations

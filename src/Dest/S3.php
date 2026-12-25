@@ -97,7 +97,7 @@ final class S3 implements Destination
      * One signed request. Throws RetryableError on 5xx/429 so Net::retry can repeat it.
      * @return array{status:int,headers:array<string,string>,body:string}
      */
-    private function req(string $method, string $key, array $query = [], ?string $body = null, array $extra = [], int $timeout = 900): array
+    private function req(string $method, string $key, array $query = [], ?string $body = null, array $extra = [], int $timeout = 900, $sink = null): array
     {
         $path = $this->pathStyle ? '/' . $this->bucket . ($key !== '' ? '/' . $key : '') : '/' . $key;
         $canonUri = self::canonicalUri($path);
@@ -120,7 +120,11 @@ final class S3 implements Destination
             $lines[] = 'Content-Type: application/octet-stream';
         }
         $url = $this->scheme . '://' . $hostHeader . $canonUri . ($canonQuery !== '' ? '?' . $canonQuery : '');
-        $r = Net::http($method, $url, $lines, $body, ['timeout' => $timeout, 'resolve' => Net::pin($this->host, $this->port, $this->ip)]);
+        $opt = ['timeout' => $timeout, 'resolve' => Net::pin($this->host, $this->port, $this->ip)];
+        if ($sink !== null) {
+            $opt['sink'] = $sink;
+        }
+        $r = Net::http($method, $url, $lines, $body, $opt);
         if ($r['status'] >= 500 || $r['status'] === 429) {
             $this->fail($r, 'S3 request');
         }
@@ -249,17 +253,36 @@ final class S3 implements Destination
             if ($r['status'] !== 200) {
                 $this->fail($r, 'Listing files');
             }
-            preg_match_all('#<Key>(.*?)</Key>#s', $r['body'], $m);
-            foreach ($m[1] as $k) {
-                $k = html_entity_decode($k, ENT_QUOTES | ENT_XML1, 'UTF-8');
+            preg_match_all('#<Contents>(.*?)</Contents>#s', $r['body'], $m);
+            foreach ($m[1] as $c) {
+                $k = self::tag($c, 'Key');
+                if ($k === null) {
+                    continue;
+                }
                 $name = substr($k, strlen($prefix));
+                $size = self::tag($c, 'Size');
                 if ($name !== '' && strpos($name, '/') === false) {
-                    $out[] = ['id' => $k, 'name' => $name];
+                    $out[] = ['id' => $k, 'name' => $name, 'size' => ($size !== null && ctype_digit($size)) ? (int) $size : null];
                 }
             }
             $token = self::tag($r['body'], 'IsTruncated') === 'true' ? self::tag($r['body'], 'NextContinuationToken') : null;
         } while ($token !== null && $token !== '' && ++$pages < 100);
         return $out;
+    }
+
+    public function download(string $id, string $localPath): void
+    {
+        Net::retry(function () use ($id, $localPath): void {
+            $fh = fopen($localPath, 'wb');
+            try {
+                $r = $this->req('GET', $id, [], null, [], 0, $fh);
+            } finally {
+                fclose($fh);
+            }
+            if ($r['status'] !== 200) {
+                $this->fail($r, 'Downloading');
+            }
+        }, 3);
     }
 
     public function delete(string $id): void
