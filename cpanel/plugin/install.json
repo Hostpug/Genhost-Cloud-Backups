@@ -1,7 +1,7 @@
 [
     {
         "id": "genhost_cloudbackup",
-        "name": "Cloud Backups",
+        "name": "Gryphon Backup",
         "type": "link",
         "group_id": "files",
         "order": 99,

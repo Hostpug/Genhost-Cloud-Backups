@@ -40,7 +40,7 @@ final class Validate
     {
         $v = is_string($v) ? trim($v) : '';
         if ($v === '') {
-            return 'Cloud Backups';
+            return 'Gryphon Backup';
         }
         if ($v === '.' || $v === '..' || !preg_match('/^[\p{L}\p{N} _.()-]{1,80}$/uD', $v)) {
             throw new UserError('Folder name may use up to 80 letters, numbers, spaces, dots, dashes and underscores.');

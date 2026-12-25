@@ -1,4 +1,4 @@
-# GenHost Cloud Backups (cPanel plugin)
+# Gryphon Backup (cPanel plugin)
 
 Lets each cPanel user send automatic, scheduled backups of their account to **their own**
 Google Drive, OneDrive, Amazon S3 (or any S3-compatible storage), Bunny Storage or FTPS/SFTP server, from
@@ -30,7 +30,7 @@ bin/admin/GenHost/CloudBackup    (Perl, root)  ── clean env, JSON on stdin
 ```
 
 Google/Microsoft sign-in goes through a tiny **relay** (two PHP files on one https site, e.g.
-`https://auth.example-neutral.com/`), because the providers need one fixed return address
+`https://auth.gryphon.backup/`), because the providers need one fixed return address
 while every cPanel server has its own hostname.
 
 ## Security model
@@ -69,7 +69,7 @@ the master key and `config.json`. Re-running it upgrades and keeps all data.
 cannot be read and customers must enter them again.
 
 S3, Bunny Storage and FTPS/SFTP work straight away. To sell it as an extra, switch the feature
-**Cloud Backups** off in WHM → Feature Manager for plans that should not have it.
+**Gryphon Backup** off in WHM → Feature Manager for plans that should not have it.
 
 Uninstall: `bash uninstall.sh` (keeps data) or `bash uninstall.sh --purge` (erases logins and key).
 
@@ -80,14 +80,14 @@ White-label: customers see the relay's domain in the address bar and your app na
 e-mail and policy links on Google's and Microsoft's consent screens. Use a neutral domain you own for
 all of them (relay, homepage, privacy policy, terms, support e-mail), never your hosting brand.
 
-1. Make a folder on an https site you control, e.g. `https://auth.example-neutral.com/`, and upload
+1. Make a folder on an https site you control, e.g. `https://auth.gryphon.backup/`, and upload
    `relay/callback.php`, `relay/claim.php`, `relay/common.php`, `relay/.htaccess`.
 2. Copy `relay/config.sample.php` to `config.php` there (chmod 600). Set `secret` to the output of
    `openssl rand -hex 32` and `storage` to a private folder **outside** the web root.
-3. The redirect URI for both providers is then `https://auth.example-neutral.com/callback.php`.
+3. The redirect URI for both providers is then `https://auth.gryphon.backup/callback.php`.
 
 ### 2. Google
-1. Google Cloud Console → new project with a neutral name (e.g. "Cloud Backups") → enable **Google Drive API**.
+1. Google Cloud Console → new project with a neutral name (e.g. "Gryphon Backup") → enable **Google Drive API**.
 2. OAuth consent screen: External; app name, logo, support e-mail, privacy policy and terms URLs on
    the neutral domain; authorised domain = that domain; scopes `openid`, `email`, `.../auth/drive.file`.
 3. Credentials → OAuth client ID → **Web application** → authorised redirect URI = the relay callback URL.
@@ -95,7 +95,7 @@ all of them (relay, homepage, privacy policy, terms, support e-mail), never your
    Submit it for verification (brand + domain checks; `drive.file` is not a restricted scope, so no paid security assessment is needed).
 
 ### 3. Microsoft
-1. Entra admin centre → App registrations → New: a neutral name (e.g. "Cloud Backups"), supported accounts
+1. Entra admin centre → App registrations → New: a neutral name (e.g. "Gryphon Backup"), supported accounts
    **"Any organizational directory and personal Microsoft accounts"**, redirect URI (Web) = the relay callback URL.
 2. Certificates & secrets → new client secret. **It expires (max 24 months): put a reminder in the calendar.**
 3. API permissions (Microsoft Graph, delegated): `Files.ReadWrite.AppFolder`, `offline_access`, `openid`, `email`.
@@ -106,7 +106,7 @@ Edit `/etc/genhost-cloudbackup/config.json`:
 
 ```json
 {
-  "relay_url": "https://auth.example-neutral.com",
+  "relay_url": "https://auth.gryphon.backup",
   "relay_secret": "<same value as the relay's config.php>",
   "google_client_id": "....apps.googleusercontent.com",
   "google_client_secret": "...",
@@ -115,7 +115,7 @@ Edit `/etc/genhost-cloudbackup/config.json`:
 }
 ```
 
-Other settings (defaults in `src/Config.php`): `brand` (name in notification e-mails, default "Cloud Backups"), `allow_plain_ftp` (false), `max_destinations` (5),
+Other settings (defaults in `src/Config.php`): `brand` (name in notification e-mails, default "Gryphon Backup"), `allow_plain_ftp` (false), `max_destinations` (5),
 `max_jobs` (5), `max_retention` (30), `max_parallel` (3: backups + restores + copies running at once on the server), `manual_runs_per_day` (3), `restores_per_day` (5),
 `staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`,
 `mail_skip_bytes` (5 GB), `archive_skip_bytes` (100 MB), `exclude` (the standard list), `exclude_add` ([]).
@@ -217,7 +217,7 @@ FTP/FTPS/SFTP have no automated test yet: check them by hand on the first server
 - `install_plugin` accepts `install.json` and the SVG icon; the icon appears under Files.
 - The AdminBin `allowed_parents=/usr/local/cpanel/cpanel` line lets cPanel's page call it (if calls fail
   with "not available", remove that line and report it).
-- `whmapi1 verify_user_has_feature` answers as expected; Feature Manager shows "Cloud Backups".
+- `whmapi1 verify_user_has_feature` answers as expected; Feature Manager shows "Gryphon Backup".
 - A full backup, a home-folder backup and a database backup each upload and restore from the Restore tab
   (check the inner layout of a real pkgacct archive: `cpmove-USER/homedir/` or `homedir.tar`, and
   `cpmove-USER/mysql/DB.sql`), and root's `mysql` client works from the engine (uses `/root/.my.cnf`).

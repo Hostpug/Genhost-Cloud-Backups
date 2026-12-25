@@ -84,7 +84,7 @@ final class Restore
                 throw new UserError('The account is suspended, so nothing was restored.');
             }
             if (!Sys::hasFeature($user)) {
-                throw new UserError('Cloud Backups is not included in this hosting plan any more.');
+                throw new UserError('Gryphon Backup is not included in this hosting plan any more.');
             }
             $rec = Store::read($user)['destinations'][$task['dest_id']] ?? null;
             if (!is_array($rec)) {

@@ -23,7 +23,7 @@ final class Api
             throw new UserError('Unknown account.');
         }
         if (!Sys::hasFeature($user)) {
-            throw new UserError('Cloud Backups is not included in your hosting plan.');
+            throw new UserError('Gryphon Backup is not included in your hosting plan.');
         }
         switch ($action) {
             case 'status':
@@ -402,7 +402,7 @@ final class Api
             if (!is_array($d) || $d['type'] !== $provider) {
                 throw new UserError('Destination not found.');
             }
-            $meta = ['label' => $d['label'], 'folder' => $d['settings']['folder'] ?? 'Cloud Backups', 'reconnect' => $reconnect];
+            $meta = ['label' => $d['label'], 'folder' => $d['settings']['folder'] ?? 'Gryphon Backup', 'reconnect' => $reconnect];
         } else {
             self::checkDestLimit($doc);
             $meta = ['label' => Validate::label($p['label'] ?? null), 'folder' => Validate::folderName($p['folder'] ?? ''), 'reconnect' => null];

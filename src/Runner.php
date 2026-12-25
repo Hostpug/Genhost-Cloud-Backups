@@ -100,7 +100,7 @@ final class Runner
                 throw new UserError('The account is suspended, so the backup was skipped.');
             }
             if (!Sys::hasFeature($user)) {
-                throw new UserError('Cloud Backups is not included in this hosting plan any more.');
+                throw new UserError('Gryphon Backup is not included in this hosting plan any more.');
             }
             $doc = Store::read($user);
             $destRec = $doc['destinations'][$job['destination_id']] ?? null;

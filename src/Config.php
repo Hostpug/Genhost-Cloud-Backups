@@ -11,7 +11,7 @@ final class Config
     public static function defaults(): array
     {
         return [
-            'brand' => 'Cloud Backups',
+            'brand' => 'Gryphon Backup',
             'relay_url' => '',
             'relay_secret' => '',
             'google_client_id' => '',

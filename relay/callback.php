@@ -12,7 +12,7 @@ header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; 
 
 function relay_page(bool $ok, string $text): void
 {
-    $brand = htmlspecialchars((string) (relay_config()['brand'] ?? 'Cloud Backups'), ENT_QUOTES, 'UTF-8');
+    $brand = htmlspecialchars((string) (relay_config()['brand'] ?? 'Gryphon Backup'), ENT_QUOTES, 'UTF-8');
     $title = $ok ? 'Connected' : 'Sign-in not completed';
     $color = $ok ? '#146c2e' : '#a11a1a';
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'
@@ -21,7 +21,7 @@ function relay_page(bool $ok, string $text): void
         . '<div style="background:#fff;padding:32px 36px;border-radius:12px;max-width:440px;box-shadow:0 10px 30px rgba(0,0,0,.08);text-align:center">'
         . "<h1 style=\"color:$color;font-size:22px;margin:0 0 12px\">$title</h1>"
         . '<p style="color:#333;line-height:1.5;margin:0 0 8px">' . htmlspecialchars($text, ENT_QUOTES, 'UTF-8') . '</p>'
-        . "<p style=\"color:#777;font-size:13px;margin:16px 0 0\">$brand Cloud Backups</p></div>"
+        . "<p style=\"color:#777;font-size:13px;margin:16px 0 0\">$brand</p></div>"
         . ($ok ? '<script>setTimeout(function(){window.close();},1500);</script>' : '')
         . '</body></html>';
     exit;

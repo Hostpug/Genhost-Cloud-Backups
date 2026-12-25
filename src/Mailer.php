@@ -13,16 +13,16 @@ final class Mailer
             if ($to === null) {
                 return;
             }
-            $brand = self::clean(Config::str('brand')) ?: 'Cloud Backups';
+            $brand = self::clean(Config::str('brand')) ?: 'Gryphon Backup';
             $from = Config::str('notify_from');
             if (filter_var($from, FILTER_VALIDATE_EMAIL) === false) {
                 $from = 'cpanel@' . Sys::serverHostname();
             }
             $word = $status === 'success' ? 'completed' : ($status === 'warning' ? 'completed with a warning' : 'FAILED');
-            $subject = self::clean("[$brand] Cloud backup $word: $label");
+            $subject = self::clean("[$brand] Backup $word: $label");
             $body = "Hello,\n\nYour cloud backup \"" . self::clean($label) . "\" for the cPanel account $user $word.\n\n"
                 . self::clean($message) . "\n\nTime: " . date('d M Y, H:i T') . "\n\n"
-                . "You can change these e-mails in cPanel > Cloud Backups.\n\n-- \n$brand\n";
+                . "You can change these e-mails in cPanel > Gryphon Backup.\n\n-- \n$brand\n";
             $mail = "To: $to\nFrom: $brand <$from>\nSubject: $subject\nMIME-Version: 1.0\n"
                 . "Content-Type: text/plain; charset=UTF-8\nContent-Transfer-Encoding: 8bit\nAuto-Submitted: auto-generated\n\n" . $body;
             Sys::run(Sys::cmd('sendmail'), $mail, null, 60);

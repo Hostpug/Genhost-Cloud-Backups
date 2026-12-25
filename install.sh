@@ -1,5 +1,5 @@
 #!/bin/bash
-# GenHost Cloud Backups: installer for cPanel & WHM servers (Jupiter theme).
+# GenHost Gryphon Backup: installer for cPanel & WHM servers (Jupiter theme).
 # Run as root from the unpacked folder:  bash install.sh
 # Running it again upgrades the code and keeps all settings, keys and customer data.
 set -euo pipefail
@@ -87,7 +87,7 @@ install -m 0644 -o root -g root "$SRC/cpanel/uapi/GenHostCloudBackup.pm" "$UAPI_
 
 # --- Feature (WHM > Feature Manager) -------------------------------------------------------
 install -d -m 0755 "$(dirname "$FEATURE_FILE")"
-echo "genhost_cloudbackup:Cloud Backups" > "$FEATURE_FILE"
+echo "genhost_cloudbackup:Gryphon Backup" > "$FEATURE_FILE"
 chmod 0644 "$FEATURE_FILE"
 
 # --- cPanel page ----------------------------------------------------------------------------
@@ -103,7 +103,7 @@ tar -C "$TMP" -czf "$TMP/genhost_cloudbackup.tar.gz" install.json genhost_cloudb
 
 # --- Scheduler, log rotation ---------------------------------------------------------------
 cat > "$CRON.tmp" <<CRONEOF
-# GenHost Cloud Backups: start scheduled backups (every 5 minutes).
+# GenHost Gryphon Backup: start scheduled backups (every 5 minutes).
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 HOME=/root
@@ -127,12 +127,12 @@ touch /var/log/genhost-cloudbackup.log
 chmod 0600 /var/log/genhost-cloudbackup.log
 
 echo
-echo "Installed. cPanel users now see 'Cloud Backups' under Files."
+echo "Installed. cPanel users now see 'Gryphon Backup' under Files."
 echo
 echo "Next steps:"
 echo "  1. S3 and FTPS/SFTP work now."
 echo "  2. For Google Drive and OneDrive, fill in $ETC_DIR/config.json"
 echo "     (relay_url, relay_secret, google_*, microsoft_*). See README.md."
-echo "  3. To make it a paid extra, switch the feature 'GenHost Cloud Backups' off in"
+echo "  3. To make it a paid extra, switch the feature 'Gryphon Backup' off in"
 echo "     WHM > Feature Manager for the plans that should not have it."
 echo "  4. BACK UP $ETC_DIR/master.key somewhere safe (not on this server)."
