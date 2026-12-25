@@ -12,7 +12,7 @@ header("Content-Security-Policy: default-src 'none'; style-src 'unsafe-inline'; 
 
 function relay_page(bool $ok, string $text): void
 {
-    $brand = htmlspecialchars((string) (relay_config()['brand'] ?? 'GenHost'), ENT_QUOTES, 'UTF-8');
+    $brand = htmlspecialchars((string) (relay_config()['brand'] ?? 'Cloud Backups'), ENT_QUOTES, 'UTF-8');
     $title = $ok ? 'Connected' : 'Sign-in not completed';
     $color = $ok ? '#146c2e' : '#a11a1a';
     echo '<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width,initial-scale=1">'

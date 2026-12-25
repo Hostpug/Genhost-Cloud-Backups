@@ -11,7 +11,7 @@ final class Config
     public static function defaults(): array
     {
         return [
-            'brand' => 'GenHost',
+            'brand' => 'Cloud Backups',
             'relay_url' => '',
             'relay_secret' => '',
             'google_client_id' => '',

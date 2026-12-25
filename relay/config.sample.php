@@ -8,5 +8,5 @@ return [
     // A private folder OUTSIDE the public web root, writable by PHP. Codes are kept here for 15 minutes at most.
     'storage' => '/home/CPANELUSER/gcb-relay-data',
 
-    'brand' => 'GenHost',
+    'brand' => 'Cloud Backups',
 ];

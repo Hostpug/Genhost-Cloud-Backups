@@ -87,7 +87,7 @@ install -m 0644 -o root -g root "$SRC/cpanel/uapi/GenHostCloudBackup.pm" "$UAPI_
 
 # --- Feature (WHM > Feature Manager) -------------------------------------------------------
 install -d -m 0755 "$(dirname "$FEATURE_FILE")"
-echo "genhost_cloudbackup:GenHost Cloud Backups" > "$FEATURE_FILE"
+echo "genhost_cloudbackup:Cloud Backups" > "$FEATURE_FILE"
 chmod 0644 "$FEATURE_FILE"
 
 # --- cPanel page ----------------------------------------------------------------------------

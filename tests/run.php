@@ -696,7 +696,7 @@ try {
 
 
     // --- relay + Google Drive sign-in
-    $start = api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'My Drive', 'folder' => 'GenHost Backups']);
+    $start = api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'My Drive', 'folder' => 'Cloud Backups']);
     parse_str((string) parse_url($start['url'], PHP_URL_QUERY), $q);
     check('google URL has PKCE, state and drive.file scope only', $q['code_challenge_method'] === 'S256' && strlen($q['code_challenge']) === 43 && $q['state'] === $start['state'] && strpos($q['scope'], 'drive.file') !== false && strpos($q['scope'], 'auth/drive ') === false);
     check('poll before sign-in -> pending', api('alice', 'oauth_poll', ['state' => $start['state']])['status'] === 'pending');

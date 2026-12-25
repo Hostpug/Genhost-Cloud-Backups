@@ -25,7 +25,7 @@ final class OneDrive extends OAuthDrive
 
     private function folderPath(string $file = ''): string
     {
-        $folder = rawurlencode((string) ($this->settings['folder'] ?? 'GenHost Backups'));
+        $folder = rawurlencode((string) ($this->settings['folder'] ?? 'Cloud Backups'));
         return Endpoints::url('ms_graph') . '/me/drive/special/approot:/' . $folder . ($file !== '' ? '/' . rawurlencode($file) : '') . ':';
     }
 
@@ -36,14 +36,14 @@ final class OneDrive extends OAuthDrive
             $this->fail($r, 'Opening the app folder');
         }
         $r = $this->api('POST', Endpoints::url('ms_graph') . '/me/drive/special/approot/children', [
-            'name' => (string) ($this->settings['folder'] ?? 'GenHost Backups'),
+            'name' => (string) ($this->settings['folder'] ?? 'Cloud Backups'),
             'folder' => new \stdClass(),
             '@microsoft.graph.conflictBehavior' => 'fail',
         ]);
         if (!in_array($r['status'], [200, 201, 409], true)) {
             $this->fail($r, 'Creating the backup folder');
         }
-        return 'Connected to OneDrive. Backups go to Apps > (this app) > "' . ($this->settings['folder'] ?? 'GenHost Backups') . '".';
+        return 'Connected to OneDrive. Backups go to Apps > (this app) > "' . ($this->settings['folder'] ?? 'Cloud Backups') . '".';
     }
 
     public function upload(string $localPath, string $remoteName): void

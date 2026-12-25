@@ -696,7 +696,7 @@
         var form = el('form', { class: 'gcb-form', novalidate: true },
             existing ? el('p', { text: 'Sign in again to renew access for "' + existing.label + '".' }) : el('div', { class: 'gcb-grid' },
                 field('Name', input('label', name, { maxlength: 60, required: true }), 'Shown in your list of storages.'),
-                field('Folder name', input('folder', 'GenHost Backups', { maxlength: 80 }), type === 'gdrive' ? 'Created in your Google Drive.' : 'Created in OneDrive under Apps.')),
+                field('Folder name', input('folder', 'Cloud Backups', { maxlength: 80 }), type === 'gdrive' ? 'Created in your Google Drive.' : 'Created in OneDrive under Apps.')),
             el('div', { class: 'gcb-note' }, icon('lock'), el('span', { text: 'A new tab opens on ' + who + '\u2019s own sign-in page. We never see your password. ' + (type === 'gdrive' ? 'This app can only see the backup files it creates, not the rest of your Drive.' : 'This app can only see its own folder, not the rest of your OneDrive.') })),
             el('div', { class: 'gcb-form-actions' }, b));
         var stop = false;

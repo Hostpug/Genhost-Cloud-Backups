@@ -36,7 +36,7 @@ final class GoogleDrive extends OAuthDrive
                 return $id;
             }
         }
-        $name = (string) ($this->settings['folder'] ?? 'GenHost Backups');
+        $name = (string) ($this->settings['folder'] ?? 'Cloud Backups');
         $q = "name = '" . str_replace(['\\', "'"], ['\\\\', "\\'"], $name) . "' and mimeType = 'application/vnd.google-apps.folder' and trashed = false";
         $r = $this->api('GET', $this->base() . '/drive/v3/files?' . http_build_query(['q' => $q, 'fields' => 'files(id)', 'spaces' => 'drive', 'pageSize' => '10'], '', '&', PHP_QUERY_RFC3986));
         if ($r['status'] !== 200) {
@@ -60,7 +60,7 @@ final class GoogleDrive extends OAuthDrive
     public function test(): string
     {
         $this->folderId();
-        return 'Connected to Google Drive. Backups go to the folder "' . ($this->settings['folder'] ?? 'GenHost Backups') . '".';
+        return 'Connected to Google Drive. Backups go to the folder "' . ($this->settings['folder'] ?? 'Cloud Backups') . '".';
     }
 
     public function upload(string $localPath, string $remoteName): void

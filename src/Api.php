@@ -402,7 +402,7 @@ final class Api
             if (!is_array($d) || $d['type'] !== $provider) {
                 throw new UserError('Destination not found.');
             }
-            $meta = ['label' => $d['label'], 'folder' => $d['settings']['folder'] ?? 'GenHost Backups', 'reconnect' => $reconnect];
+            $meta = ['label' => $d['label'], 'folder' => $d['settings']['folder'] ?? 'Cloud Backups', 'reconnect' => $reconnect];
         } else {
             self::checkDestLimit($doc);
             $meta = ['label' => Validate::label($p['label'] ?? null), 'folder' => Validate::folderName($p['folder'] ?? ''), 'reconnect' => null];

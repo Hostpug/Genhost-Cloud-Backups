@@ -13,7 +13,7 @@ final class Mailer
             if ($to === null) {
                 return;
             }
-            $brand = self::clean(Config::str('brand')) ?: 'GenHost';
+            $brand = self::clean(Config::str('brand')) ?: 'Cloud Backups';
             $from = Config::str('notify_from');
             if (filter_var($from, FILTER_VALIDATE_EMAIL) === false) {
                 $from = 'cpanel@' . Sys::serverHostname();
