@@ -241,6 +241,14 @@ check('log is one line', strpos(Log::redact("a\nb"), "\n") === false);
 echo "\nEnd-to-end tests (fake cloud on :$portCloud, relay on :$portRelay)\n";
 $cloud = startServer(__DIR__, $portCloud, __DIR__ . '/fake_cloud.php');
 $relay = startServer(dirname(__DIR__) . '/relay', $portRelay, null);
+// Stop the test servers even when the run dies (time limit, fatal error), so none are left running.
+register_shutdown_function(static function () use ($cloud, $relay): void {
+    foreach ([$cloud, $relay] as $p) {
+        if (is_resource($p) && proc_get_status($p)['running']) {
+            proc_terminate($p);
+        }
+    }
+});
 
 try {
     // --- backup names the Restore tab recognises
@@ -253,6 +261,14 @@ try {
         && Catalog::parse('alice', 'backup-13.45.2026_00-09-01_alice.tar.gz') === null);
     $sizes = \GenHost\CloudBackup\Dest\Ftp::parseLongList("-rw-r--r--    1 root     root      12345 Dec 25 00:09 backup-12.25.2026_00-09-01_alice.tar.gz\r\ndrwxr-xr-x 2 root root 4096 Dec 25 00:09 sub\r\n12-25-26  12:09AM              777 mysql-alice-2026-12-25_00-09-01.tar.gz\n");
     check('FTP/SFTP long listing gives sizes (Unix and IIS styles, folders skipped)', $sizes === ['backup-12.25.2026_00-09-01_alice.tar.gz' => 12345, 'mysql-alice-2026-12-25_00-09-01.tar.gz' => 777], json_encode($sizes));
+
+    // --- tar complaints during a file restore
+    $c = Restore::classifyTarErrors("/bin/tar: lscache: Cannot utime: Operation not permitted\n/bin/tar: lscache: Cannot change mode to rwx--S---: Operation not permitted\n/bin/tar: Exiting with failure status due to previous errors\n");
+    check('tar refusing to change permissions/dates of an existing folder is not a failure', $c[0] === 'harmless' && strpos($c[1], '2 existing folders') !== false, json_encode($c));
+    $c = Restore::classifyTarErrors("/bin/tar: public_html/a.php: Cannot open: Permission denied\n/bin/tar: lscache: Cannot utime: Operation not permitted\n/bin/tar: Exiting with failure status due to previous errors\n");
+    check('real write errors are reported as a partial restore', $c[0] === 'partial' && strpos($c[1], 'a.php: Cannot open') !== false && strpos($c[1], 'utime') === false, json_encode($c));
+    $c = Restore::classifyTarErrors("gzip: stdin: unexpected end of file\n/bin/tar: Unexpected EOF in archive\n/bin/tar: Error is not recoverable: exiting now\n");
+    check('a damaged archive is reported as failed', $c[0] === 'fatal', json_encode($c));
 
     // --- access control
     check('feature off -> refused', throws(fn () => api('carol', 'status'), 'not included'));

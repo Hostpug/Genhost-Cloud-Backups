@@ -199,13 +199,19 @@ final class Restore
             if ($layout['files'] === null) {
                 $problems[] = 'this backup has no website files';
             } else {
-                [$ok, $text] = self::restoreFiles($user, $archive, $gz, $layout['files'], (string) $task['target'], $work);
-                $ok ? $parts[] = $text : $problems[] = $text;
+                [$state, $text, $problem] = self::restoreFiles($user, $archive, $gz, $layout['files'], (string) $task['target'], $work);
+                if ($state !== 'failed') {
+                    $parts[] = $text;
+                }
+                if ($problem !== '') {
+                    $problems[] = $problem;
+                }
             }
         }
         if (!empty($task['databases'])) {
             if (!$layout['sql']) {
-                $problems[] = 'this backup has no databases';
+                $problems[] = 'no database dumps were found in this backup (the account may have had no databases)';
+                Log::warn("restore $user: no SQL dumps found in {$file['name']}; mysql entries seen: " . implode(', ', $layout['mysql_seen']));
             } else {
                 [$done, $failed, $notes] = self::restoreDatabases($user, $archive, $gz, $layout['sql'], $work);
                 if ($done) {
@@ -229,7 +235,7 @@ final class Restore
 
     /**
      * Where the files and SQL dumps are inside the archive, read from its listing (root only lists).
-     * @return array{files:?array{member:?string,strip:int,nested:?string},sql:array<string,string>}
+     * @return array{files:?array{member:?string,strip:int,nested:?string},sql:array<string,string>,mysql_seen:list<string>}
      */
     private static function layout(string $type, string $archive, bool $gz, string $work): array
     {
@@ -244,8 +250,12 @@ final class Restore
         $prefix = null;
         $homedirDir = false;
         $homedirTar = null;
+        $mysqlSeen = [];
         while (($line = fgets($fh)) !== false) {
             $name = rtrim($line, "\r\n");
+            if (count($mysqlSeen) < 15 && stripos($name, 'mysql') !== false && strpos($name, '/homedir/') === false) {
+                $mysqlSeen[] = substr((string) preg_replace('/[^\x20-\x7e]/', '?', $name), 0, 120);
+            }
             if ($type === 'homedir') {
                 $files = ['member' => null, 'strip' => 0, 'nested' => null];
                 break;
@@ -286,10 +296,12 @@ final class Restore
                 $files = ['member' => null, 'strip' => 0, 'nested' => $homedirTar];
             }
         }
-        return ['files' => $files, 'sql' => $sql];
+        return ['files' => $files, 'sql' => $sql, 'mysql_seen' => $mysqlSeen];
     }
 
-    /** @return array{0:bool,1:string} */
+    /**
+     * @return array{0:string,1:string,2:string} state (ok|partial|failed), what was done, problem text
+     */
     private static function restoreFiles(string $user, string $archive, bool $gz, array $files, string $target, string $work): array
     {
         $home = Sys::homedir($user);
@@ -300,7 +312,7 @@ final class Restore
             $into = self::userDir($user) . '/restore-' . date('Ymd-His');
             $r = Sys::asUser($user, array_merge(Sys::cmd('mkdir'), ['-p', $into]));
             if ($r['code'] !== 0) {
-                return [false, 'could not create the restore folder'];
+                return ['failed', '', 'the restore folder could not be created'];
             }
             $where = substr($into, strlen($home) + 1);
         }
@@ -311,11 +323,17 @@ final class Restore
             $source = $work . '/homedir.tar';
             $r = Sys::run(array_merge(Sys::lowPriority(), Sys::cmd('tar'), [$gz ? '-xzOf' : '-xOf', $archive, $files['nested']]), null, $source, 0);
             if ($r['code'] !== 0) {
-                return [false, 'the home folder inside the backup could not be read'];
+                return ['failed', '', 'the home folder inside the backup could not be read'];
             }
             $z = substr($files['nested'], -3) === '.gz';
         }
         $argv = array_merge(Sys::cmd('tar'), [$z ? '-xzf' : '-xf', '-', '-C', $into, '--no-same-owner']);
+        if (self::gnuTar()) {
+            // Leave folders that already exist as they are (permissions, dates). Some, like LiteSpeed's
+            // lscache, are managed by the web server and the account may not change them.
+            $argv[] = '--no-overwrite-dir';
+            $argv[] = '--warning=no-timestamp';
+        }
         if ($files['member'] !== null) {
             $argv[] = '--strip-components=' . $files['strip'];
             $argv[] = $files['member'];
@@ -324,12 +342,70 @@ final class Restore
         if ($source !== $archive) {
             @unlink($source);
         }
-        if ($r['code'] !== 0) {
-            $err = trim(substr(Log::redact($r['err']), -400));
-            Log::warn("restore files for $user exited {$r['code']}: $err");
-            return [false, 'some files could not be restored into ' . $where . ($err !== '' ? ' (' . $err . ')' : '')];
+        $done = 'website files restored into ' . $where;
+        if ($r['code'] === 0) {
+            return ['ok', $done, ''];
         }
-        return [true, 'website files restored into ' . $where];
+        Log::warn("restore files for $user exited {$r['code']}: " . trim(substr(Log::redact($r['err']), -1000)));
+        [$kind, $detail] = self::classifyTarErrors($r['err']);
+        if ($kind === 'harmless') {
+            return ['ok', $done . " ($detail)", ''];
+        }
+        if ($kind === 'fatal') {
+            return ['failed', '', 'the files could not be restored: ' . $detail];
+        }
+        return ['partial', $done, 'some files could not be written: ' . $detail];
+    }
+
+    private static ?bool $gnuTar = null;
+
+    private static function gnuTar(): bool
+    {
+        if (self::$gnuTar === null) {
+            $r = Sys::run(array_merge(Sys::cmd('tar'), ['--version']), null, null, 30);
+            self::$gnuTar = stripos($r['out'], 'GNU tar') !== false;
+        }
+        return self::$gnuTar;
+    }
+
+    /**
+     * Sort tar's complaints: only permission/date changes refused (harmless: the files are there),
+     * a broken archive (fatal), or real write errors (partial).
+     * @return array{0:string,1:string} harmless|partial|fatal, short text for the customer
+     */
+    public static function classifyTarErrors(string $err): array
+    {
+        $lines = [];
+        // Split first: redact() turns line breaks into spaces.
+        foreach (preg_split('/\r?\n/', $err) ?: [] as $line) {
+            $line = trim((string) preg_replace('#^\S*tar(\.exe)?:\s*#', '', trim(Log::redact($line))));
+            if ($line === '' || preg_match('/Exiting with failure status|Error exit delayed/i', $line)) {
+                continue;
+            }
+            $lines[] = $line;
+        }
+        foreach ($lines as $line) {
+            if (preg_match('/Unexpected EOF|not in gzip format|Error is not recoverable|does not look like a tar archive|invalid compressed data|Damaged tar archive/i', $line)) {
+                return ['fatal', 'the backup file is damaged (' . substr($line, 0, 150) . ')'];
+            }
+        }
+        $harmless = 0;
+        $other = [];
+        foreach ($lines as $line) {
+            if (preg_match('/Cannot (utime|change mode|change ownership|set (modification|access) time)/i', $line)) {
+                $harmless++;
+            } else {
+                $other[] = substr($line, 0, 150);
+            }
+        }
+        if (!$other) {
+            return ['harmless', $harmless === 1
+                ? '1 existing folder kept its current permissions'
+                : "$harmless existing folders kept their current permissions"];
+        }
+        $other = array_values(array_unique($other));
+        $more = count($other) > 3 ? ' and ' . (count($other) - 3) . ' more' : '';
+        return ['partial', implode('; ', array_slice($other, 0, 3)) . $more];
     }
 
     /**
