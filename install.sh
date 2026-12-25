@@ -98,8 +98,10 @@ install -m 0644 -o root -g root "$SRC"/cpanel/frontend/index.live.php "$SRC"/cpa
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
 cp "$SRC/cpanel/plugin/install.json" "$SRC/cpanel/plugin/genhost_cloudbackup.svg" "$TMP/"
+chmod 0644 "$TMP/install.json" "$TMP/genhost_cloudbackup.svg"
 tar -C "$TMP" -czf "$TMP/genhost_cloudbackup.tar.gz" install.json genhost_cloudbackup.svg
-/usr/local/cpanel/scripts/install_plugin "$TMP/genhost_cloudbackup.tar.gz" --theme jupiter >/dev/null
+# A strict root umask (e.g. 077) makes install_plugin write menu and icon files cPanel cannot read.
+( umask 022; /usr/local/cpanel/scripts/install_plugin "$TMP/genhost_cloudbackup.tar.gz" --theme jupiter >/dev/null )
 
 # --- Scheduler, log rotation ---------------------------------------------------------------
 cat > "$CRON.tmp" <<CRONEOF
