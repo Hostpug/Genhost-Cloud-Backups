@@ -32,7 +32,7 @@
         sftp: '<svg viewBox="0 0 48 48"><rect x="4" y="7" width="40" height="34" rx="5" fill="#0f172a"/><circle cx="10" cy="12.5" r="1.6" fill="#f87171"/><circle cx="15" cy="12.5" r="1.6" fill="#fbbf24"/><circle cx="20" cy="12.5" r="1.6" fill="#4ade80"/><path d="M12 22l6 5-6 5" stroke="#4ade80" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><rect x="22" y="30" width="13" height="3" rx="1.5" fill="#e2e8f0"/></svg>',
         bunny: '<svg viewBox="0 0 48 48"><rect x="4" y="4" width="40" height="40" rx="10" fill="#f97316"/><path d="M17 23c-2-6-2-13 1-14s5 6 5 12M31 23c2-6 2-13-1-14s-5 6-5 12" fill="#fff"/><ellipse cx="24" cy="30" rx="10" ry="8" fill="#fff"/><circle cx="20.5" cy="29" r="1.4" fill="#f97316"/><circle cx="27.5" cy="29" r="1.4" fill="#f97316"/></svg>',
         shield: '<svg viewBox="0 0 24 24"><path d="M12 3l7 3v6c0 4.5-3 7.5-7 9-4-1.5-7-4.5-7-9V6z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M9 12l2 2 4-4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        logo: '<svg viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#1a5fd0"/><path fill="#fff" d="M35 34H15a7 7 0 0 1-.8-14A10 10 0 0 1 33.3 18 8 8 0 0 1 35 34z"/><path d="M24 31v-9m-4 4 4-4 4 4" stroke="#1a5fd0" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        logo: '<svg viewBox="0 8.5 48 31"><path d="M 16.97 18.19 Q 8.22 14.92 1.00 11.90 Q 10.52 9.37 20.31 12.49 A 15.83 15.83 0 0 0 16.97 18.19 Z" fill="#C9301F"/><path d="M 16.17 23.27 Q 9.16 23.11 3.30 22.54 Q 9.48 18.10 17.20 17.53 A 15.83 15.83 0 0 0 16.17 23.27 Z" fill="#DD4A35"/><path d="M 17.04 28.34 Q 12.91 29.61 9.28 30.25 Q 11.95 25.92 16.17 23.52 A 15.83 15.83 0 0 0 17.04 28.34 Z" fill="#EF6B55"/><path d="M 40.14 14.13 A 12.17 12.17 0 1 0 44.17 23.17 L 33.00 23.17" fill="none" stroke="#23272E" stroke-width="5.00"/><path d="M 43.60 10.29 L 44.35 17.92 L 36.68 17.96 Z" fill="#23272E"/></svg>',
         info: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 11v6M12 7.5v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
         lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
         unlock: '<svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 7.7-1.5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
@@ -41,7 +41,12 @@
         restore: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 4v4h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>',
         download: '<svg viewBox="0 0 24 24"><path d="M12 4v11m-4.5-4.5L12 15l4.5-4.5M5 19h14" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
-        refresh: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>'
+        refresh: '<svg viewBox="0 0 24 24"><path d="M20 12a8 8 0 1 1-2.4-5.7M20 4v4h-4" fill="none" stroke="currentColor" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        play: '<svg viewBox="0 0 24 24"><path d="M8 5.5v13l10.5-6.5z" fill="currentColor"/></svg>',
+        edit: '<svg viewBox="0 0 24 24"><path d="M4 20h4L18.5 9.5a2.1 2.1 0 0 0-3-3L5 17v3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>',
+        trash: '<svg viewBox="0 0 24 24"><path d="M5 7h14M10 7V5h4v2M7 7l1 12h8l1-12M10.5 11v5M13.5 11v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        plug: '<svg viewBox="0 0 24 24"><path d="M9 3v5M15 3v5M7 8h10v3a5 5 0 0 1-10 0zM12 16v5" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        filter: '<svg viewBox="0 0 24 24"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>'
     };
 
     // ------------------------------------------------------------ helpers
@@ -164,6 +169,13 @@
         return el('button', Object.assign({ type: 'button', class: 'gcb-btn' + (cls ? ' gcb-btn-' + cls : ''), text: text, onclick: onclick }, attrs || {}));
     }
 
+    /** A compact button that shows only an icon; the label is its tooltip and accessible name. */
+    function iconOnly(ic, label, cls, onclick, attrs) {
+        var b = el('button', Object.assign({ type: 'button', class: 'gcb-btn gcb-btn-icon' + (cls ? ' gcb-btn-' + cls : ''), title: label, 'aria-label': label, onclick: onclick }, attrs || {}));
+        b.appendChild(icon(ic));
+        return b;
+    }
+
     function formValues(form) {
         var out = {};
         Array.prototype.forEach.call(form.elements, function (e) {
@@ -238,12 +250,9 @@
     function render() {
         inline = null;
         root.textContent = '';
-        if (!S.destinations.length && !S.jobs.length) {
-            root.appendChild(renderWelcome());
-        } else {
-            root.appendChild(renderStats());
-            root.appendChild(renderTabs());
-        }
+        var setup = !S.destinations.length && !S.jobs.length;
+        root.appendChild(renderHeader(!setup));
+        root.appendChild(setup ? renderWelcome() : renderTabs());
         root.appendChild(el('p', { class: 'gcb-foot', text: 'Times are server time (' + S.timezone + '). Server time now: ' + S.server_time + '.' }));
         scheduleRefresh();
     }
@@ -287,11 +296,6 @@
         showTiles();
         inline = body;
         return el('section', { class: 'gcb-card gcb-welcome' },
-            el('div', { class: 'gcb-welcome-top' },
-                icon('logo', 'gcb-welcome-logo'),
-                el('div', {},
-                    el('h2', { text: 'Set up automatic backups' }),
-                    el('p', { text: 'Keep a copy of your website, databases and e-mail in your own cloud storage, made automatically on your schedule.' }))),
             body,
             el('div', { class: 'gcb-features' },
                 feature('lock', 'Encrypted logins', 'Passwords and keys are stored encrypted and never shown again.'),
@@ -304,6 +308,26 @@
     }
 
     // ------------------------------------------------------------ dashboard
+
+    function health() {
+        var running = S.jobs.some(function (j) { return j.state === 'running'; }) || !!(S.restore && S.restore.state === 'running');
+        var bad = S.destinations.some(function (d) { return d.status === 'reconnect' || d.status === 'error'; }) || S.jobs.some(function (j) { return j.last_status === 'failed'; });
+        var warn = S.jobs.some(function (j) { return j.last_status === 'warning'; });
+        var k = running ? 'run' : bad ? 'bad' : warn ? 'warn' : !S.jobs.length ? 'idle' : 'ok';
+        var t = { run: 'Backup running', bad: 'Needs attention', warn: 'Finished with warnings', idle: 'No backup jobs yet', ok: 'All backups healthy' }[k];
+        return el('span', { class: 'gcb-health gcb-health-' + k, role: 'status' }, el('span', { class: 'gcb-dot', 'aria-hidden': 'true' }), t);
+    }
+
+    function renderHeader(dash) {
+        return el('section', { class: 'gcb-card gcb-hero' },
+            el('div', { class: 'gcb-hero-top' },
+                icon('logo', 'gcb-hero-logo'),
+                el('div', { class: 'gcb-hero-name' },
+                    el('strong', { text: 'Gryphon Backup' }),
+                    el('span', { text: 'Automatic backups of your website, databases and e-mail to your own cloud storage' })),
+                dash ? health() : null),
+            dash ? renderStats() : null);
+    }
 
     function renderStats() {
         var active = S.jobs.filter(function (j) { return j.enabled; }).length;
@@ -388,9 +412,9 @@
                     j.last_message && j.last_status !== 'success' ? el('div', { class: 'gcb-row-msg', text: j.last_message }) : null),
                 el('div', { class: 'gcb-row-actions' },
                     j.state === 'queued' ? btn('Cancel', '', function () { cancelQueued('backup', j.id, '"' + j.label + '"'); })
-                        : btn('Run now', 'primary', function () { runJob(j); }, { disabled: !!j.state }),
-                    btn('Edit', '', function () { jobForm(j); }),
-                    btn('Delete', 'danger', function () { deleteJob(j); }, { disabled: j.state === 'running' })));
+                        : iconBtn('Run now', 'play', 'primary', function () { runJob(j); }, { disabled: !!j.state }),
+                    iconOnly('edit', 'Edit job', '', function () { jobForm(j); }),
+                    iconOnly('trash', 'Delete job', 'danger', function () { deleteJob(j); }, { disabled: j.state === 'running' })));
         })));
         frag.appendChild(exclusionsCard());
         return frag;
@@ -409,7 +433,7 @@
                 x.mail_limit_text ? el('span', { class: x.mail_over ? 'gcb-excl-warn' : 'gcb-muted',
                     text: x.mail_over ? 'Your mailboxes use ' + x.mail_usage_text + ' (checked ' + x.mail_checked_text + '), more than the ' + x.mail_limit_text + ' allowed for backups, so e-mail messages are not backed up. E-mail accounts, folders and filters still are.'
                         : 'E-mail is backed up while your mailboxes stay under ' + x.mail_limit_text + (x.mail_usage_text ? ' (now ' + x.mail_usage_text + ')' : '') + '.' }) : null),
-            btn('Manage exclusions', '', exclusionsForm));
+            iconBtn('Manage exclusions', 'filter', '', exclusionsForm));
     }
 
     function exclusionsForm() {
@@ -455,10 +479,11 @@
                 el('div', { class: 'gcb-dest-meta', text: destDetails(d) }),
                 d.fingerprints && d.fingerprints.length ? el('div', { class: 'gcb-dest-meta gcb-mono', text: 'Server key: ' + d.fingerprints[0] }) : null,
                 el('div', { class: 'gcb-dest-actions' },
-                    btn('Test', '', function (e) { testDest(d, e.currentTarget); }),
-                    oauth ? btn('Reconnect', '', function () { oauthForm(d.type, d); })
-                        : btn('Edit', '', function () { (d.type === 's3' ? s3Form(d) : d.type === 'bunny' ? bunnyForm(d) : ftpForm(d)); }),
-                    btn('Delete', 'danger', function () { deleteDest(d); })));
+                    iconBtn('Test', 'plug', '', function (e) { testDest(d, e.currentTarget); }),
+                    oauth ? iconBtn('Reconnect', 'refresh', '', function () { oauthForm(d.type, d); })
+                        : iconBtn('Edit', 'edit', '', function () { (d.type === 's3' ? s3Form(d) : d.type === 'bunny' ? bunnyForm(d) : ftpForm(d)); }),
+                    el('span', { class: 'gcb-grow' }),
+                    iconOnly('trash', 'Delete storage', 'danger', function () { deleteDest(d); })));
         }));
         if (!full) {
             grid.appendChild(el('button', { type: 'button', class: 'gcb-dest gcb-dest-add', onclick: chooseType },
@@ -564,10 +589,10 @@
                             el('td', { class: 'gcb-nowrap', text: f.size_text || '\u2013' }),
                             el('td', { class: 'gcb-right' }, el('div', { class: 'gcb-row-actions' },
                                 iconBtn('Restore', 'restore', 'primary', function () { restoreForm(d, f); }, { disabled: busyRestore, title: busyRestore ? 'A restore is running' : null }),
-                                iconBtn('Copy to home folder', 'download', '', function () { copyToHome(d, f); }, { disabled: busyRestore }),
-                                iconBtn(f.locked ? 'Unlock' : 'Lock', f.locked ? 'unlock' : 'lock', '', function (e) { toggleLock(d, f, e.currentTarget, data); },
-                                    { title: f.locked ? 'Allow this backup to be removed when old backups are cleaned up' : 'Keep this backup: it will never be removed when old backups are cleaned up', 'aria-label': f.locked ? 'Unlock backup' : 'Lock backup' }),
-                                iconBtn(f.note ? 'Edit note' : 'Add note', 'note', '', function () { noteForm(d, f, data); }, { title: f.note ? 'Edit note' : 'Add a note', 'aria-label': f.note ? 'Edit note' : 'Add note' }))));
+                                iconOnly('download', 'Copy to home folder', '', function () { copyToHome(d, f); }, { disabled: busyRestore }),
+                                iconOnly(f.locked ? 'unlock' : 'lock', f.locked ? 'Unlock backup' : 'Lock backup', f.locked ? 'on' : '', function (e) { toggleLock(d, f, e.currentTarget, data); },
+                                    { title: f.locked ? 'Unlock: allow this backup to be removed when old backups are cleaned up' : 'Lock: keep this backup, it is never removed when old backups are cleaned up' }),
+                                iconOnly('note', f.note ? 'Edit note' : 'Add note', '', function () { noteForm(d, f, data); }))));
                     })))));
             }
             body.appendChild(el('p', { class: 'gcb-foot', text: (loading ? 'Checking the storage\u2026 ' : '') + (data.scanned_text ? 'Last checked: ' + data.scanned_text + '.' : '') }));
