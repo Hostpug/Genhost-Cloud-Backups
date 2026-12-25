@@ -30,7 +30,7 @@ bin/admin/GenHost/CloudBackup    (Perl, root)  ── clean env, JSON on stdin
 ```
 
 Google/Microsoft sign-in goes through a tiny **relay** (two PHP files on one https site, e.g.
-`https://auth.gryphon.backup/`), because the providers need one fixed return address
+`https://auth.gryphonbackup.com/`), because the providers need one fixed return address
 while every cPanel server has its own hostname.
 
 ## Security model
@@ -80,11 +80,11 @@ White-label: customers see the relay's domain in the address bar and your app na
 e-mail and policy links on Google's and Microsoft's consent screens. Use a neutral domain you own for
 all of them (relay, homepage, privacy policy, terms, support e-mail), never your hosting brand.
 
-1. Make a folder on an https site you control, e.g. `https://auth.gryphon.backup/`, and upload
+1. Make a folder on an https site you control, e.g. `https://auth.gryphonbackup.com/`, and upload
    `relay/callback.php`, `relay/claim.php`, `relay/common.php`, `relay/.htaccess`.
 2. Copy `relay/config.sample.php` to `config.php` there (chmod 600). Set `secret` to the output of
    `openssl rand -hex 32` and `storage` to a private folder **outside** the web root.
-3. The redirect URI for both providers is then `https://auth.gryphon.backup/callback.php`.
+3. The redirect URI for both providers is then `https://auth.gryphonbackup.com/callback.php`.
 
 ### 2. Google
 1. Google Cloud Console → new project with a neutral name (e.g. "Gryphon Backup") → enable **Google Drive API**.
@@ -106,7 +106,7 @@ Edit `/etc/genhost-cloudbackup/config.json`:
 
 ```json
 {
-  "relay_url": "https://auth.gryphon.backup",
+  "relay_url": "https://auth.gryphonbackup.com",
   "relay_secret": "<same value as the relay's config.php>",
   "google_client_id": "....apps.googleusercontent.com",
   "google_client_secret": "...",
