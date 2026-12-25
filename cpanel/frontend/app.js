@@ -1,6 +1,7 @@
 /* GenHost Cloud Backups: cPanel page script.
  * Security notes:
  *  - All text from the server is inserted with textContent (never innerHTML): no XSS.
+ *    The only markup parsed here is the fixed SVG icons in ICONS below.
  *  - Requests go to cPanel's own UAPI under the session's /cpsessNNN/ token (CSRF-protected by cPanel).
  *  - Secrets are only ever sent, never received: edit forms leave password fields empty ("keep current").
  */
@@ -12,11 +13,27 @@
     var root = document.getElementById('gcb-app');
     var S = null;
     var refreshTimer = null;
+    var inline = null; // set while the first-time setup shows forms inside the page instead of a dialog
+    var tab = ({ '#storage': 'storage', '#activity': 'activity' })[location.hash] || 'jobs';
 
-    var TYPE_NAMES = { gdrive: 'Google Drive', onedrive: 'OneDrive', s3: 'Amazon S3 / S3-compatible', ftp: 'FTP / SFTP' };
+    var KIND_NAMES = { gdrive: 'Google Drive', onedrive: 'OneDrive', s3: 'Amazon S3', ftp: 'FTP / FTPS', sftp: 'SFTP (SSH)' };
     var PROTO_NAMES = { ftps: 'FTPS (explicit TLS, port 21)', ftps_implicit: 'FTPS (implicit TLS, port 990)', sftp: 'SFTP (SSH, port 22)', ftp: 'FTP (not encrypted)' };
     var PROTO_PORTS = { ftps: 21, ftps_implicit: 990, sftp: 22, ftp: 21 };
     var DAYS = ['Sunday', 'Monday', 'Tuesday', 'Wednesday', 'Thursday', 'Friday', 'Saturday'];
+
+    // Fixed, built-in icons (no server data).
+    var ICONS = {
+        gdrive: '<svg viewBox="0 0 87.3 78"><path d="m6.6 66.85 3.85 6.65c.8 1.4 1.95 2.5 3.3 3.3l13.75-23.8h-27.5c0 1.55.4 3.1 1.2 4.5z" fill="#0066da"/><path d="m43.65 25-13.75-23.8c-1.35.8-2.5 1.9-3.3 3.3l-25.4 44a9.06 9.06 0 0 0 -1.2 4.5h27.5z" fill="#00ac47"/><path d="m73.55 76.8c1.35-.8 2.5-1.9 3.3-3.3l1.6-2.75 7.65-13.25c.8-1.4 1.2-2.95 1.2-4.5h-27.502l5.852 11.5z" fill="#ea4335"/><path d="m43.65 25 13.75-23.8c-1.35-.8-2.9-1.2-4.5-1.2h-18.5c-1.6 0-3.15.45-4.5 1.2z" fill="#00832d"/><path d="m59.8 53h-32.3l-13.75 23.8c1.35.8 2.9 1.2 4.5 1.2h50.8c1.6 0 3.15-.45 4.5-1.2z" fill="#2684fc"/><path d="m73.4 26.5-12.7-22c-.8-1.4-1.95-2.5-3.3-3.3l-13.75 23.8 16.15 28h27.45c0-1.55-.4-3.1-1.2-4.5z" fill="#ffba00"/></svg>',
+        onedrive: '<svg viewBox="0 0 64 40"><path d="M50 38H15A12 12 0 0 1 13.2 14.1 16 16 0 0 1 43.5 12.6 12.8 12.8 0 0 1 50 38z" fill="#0078d4"/><path d="M50 38H28L43.5 12.6A12.8 12.8 0 0 1 50 38z" fill="#1490df"/></svg>',
+        s3: '<svg viewBox="0 0 48 48"><path d="M8 13l4.5 27c.4 2.6 5.6 5 11.5 5s11.1-2.4 11.5-5L40 13z" fill="#e25444"/><path d="M24 19v26c5.9 0 11.1-2.4 11.5-5L40 13z" fill="#c7402f"/><ellipse cx="24" cy="13" rx="16" ry="6" fill="#f58536"/><ellipse cx="24" cy="13" rx="11.5" ry="3.4" fill="#8c3123"/></svg>',
+        ftp: '<svg viewBox="0 0 48 48"><rect x="6" y="7" width="36" height="15" rx="3" fill="#475569"/><rect x="6" y="26" width="36" height="15" rx="3" fill="#64748b"/><circle cx="13" cy="14.5" r="2.2" fill="#4ade80"/><circle cx="13" cy="33.5" r="2.2" fill="#4ade80"/><rect x="20" y="13" width="16" height="3" rx="1.5" fill="#cbd5e1"/><rect x="20" y="32" width="16" height="3" rx="1.5" fill="#cbd5e1"/></svg>',
+        sftp: '<svg viewBox="0 0 48 48"><rect x="4" y="7" width="40" height="34" rx="5" fill="#0f172a"/><circle cx="10" cy="12.5" r="1.6" fill="#f87171"/><circle cx="15" cy="12.5" r="1.6" fill="#fbbf24"/><circle cx="20" cy="12.5" r="1.6" fill="#4ade80"/><path d="M12 22l6 5-6 5" stroke="#4ade80" stroke-width="3" fill="none" stroke-linecap="round" stroke-linejoin="round"/><rect x="22" y="30" width="13" height="3" rx="1.5" fill="#e2e8f0"/></svg>',
+        logo: '<svg viewBox="0 0 48 48"><rect width="48" height="48" rx="11" fill="#1a5fd0"/><path fill="#fff" d="M35 34H15a7 7 0 0 1-.8-14A10 10 0 0 1 33.3 18 8 8 0 0 1 35 34z"/><path d="M24 31v-9m-4 4 4-4 4 4" stroke="#1a5fd0" stroke-width="2.6" fill="none" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        lock: '<svg viewBox="0 0 24 24"><rect x="5" y="10" width="14" height="10" rx="2" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 10V7a4 4 0 0 1 8 0v3" fill="none" stroke="currentColor" stroke-width="2"/></svg>',
+        clock: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M12 7v5l3 2" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/></svg>',
+        restore: '<svg viewBox="0 0 24 24"><path d="M4 12a8 8 0 1 0 2.4-5.7" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><path d="M4 4v4h4" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        plus: '<svg viewBox="0 0 24 24"><path d="M12 5v14M5 12h14" stroke="currentColor" stroke-width="2.4" stroke-linecap="round"/></svg>'
+    };
 
     // ------------------------------------------------------------ helpers
 
@@ -40,6 +57,15 @@
             else { e.appendChild(typeof kid === 'string' ? document.createTextNode(kid) : kid); }
         }
         return e;
+    }
+
+    function icon(name, cls) {
+        var src = ICONS[name].replace('<svg ', '<svg xmlns="http://www.w3.org/2000/svg" ');
+        var svg = document.importNode(new DOMParser().parseFromString(src, 'image/svg+xml').documentElement, true);
+        svg.setAttribute('class', 'gcb-ico' + (cls ? ' ' + cls : ''));
+        svg.setAttribute('aria-hidden', 'true');
+        svg.setAttribute('focusable', 'false');
+        return svg;
     }
 
     function api(action, payload) {
@@ -80,9 +106,26 @@
                 content));
         document.body.appendChild(overlay);
         document.addEventListener('keydown', esc);
-        var first = box.querySelector('input,select,button.gcb-btn');
+        var first = box.querySelector('input:not([type=hidden]),select,button.gcb-tile,button.gcb-btn');
         if (first) { first.focus(); }
         return { close: close, box: box };
+    }
+
+    /** A dialog, or during first-time setup a step shown inside the page with a Back button. */
+    function openView(title, content, onClose, kind) {
+        if (!inline) { return modal(title, content, onClose); }
+        var host = inline;
+        var closed = false;
+        function close() { if (closed) { return; } closed = true; if (onClose) { onClose(); } render(); }
+        host.textContent = '';
+        host.appendChild(el('div', { class: 'gcb-step-head' },
+            el('button', { type: 'button', class: 'gcb-back', onclick: close, text: '\u2190 Back' }),
+            kind ? el('span', { class: 'gcb-icobox gcb-icobox-sm' }, icon(kind)) : null,
+            el('div', {}, el('div', { class: 'gcb-step', text: 'Step 1 of 2' }), el('h2', { text: title }))));
+        host.appendChild(content);
+        var first = host.querySelector('input:not([type=hidden]),select');
+        if (first) { first.focus(); }
+        return { close: close, box: host };
     }
 
     function field(label, input, help) {
@@ -108,6 +151,10 @@
         return el('label', { class: 'gcb-check' }, el('input', { type: 'checkbox', name: name, checked: checked }), ' ' + label);
     }
 
+    function btn(text, cls, onclick, attrs) {
+        return el('button', Object.assign({ type: 'button', class: 'gcb-btn' + (cls ? ' gcb-btn-' + cls : ''), text: text, onclick: onclick }, attrs || {}));
+    }
+
     function formValues(form) {
         var out = {};
         Array.prototype.forEach.call(form.elements, function (e) {
@@ -117,9 +164,9 @@
         return out;
     }
 
-    function busy(btn, on, text) {
-        if (on) { btn.dataset.text = btn.textContent; btn.textContent = text || 'Please wait\u2026'; btn.disabled = true; }
-        else { btn.textContent = btn.dataset.text || btn.textContent; btn.disabled = false; }
+    function busy(b, on, text) {
+        if (on) { b.dataset.text = b.textContent; b.textContent = text || 'Please wait\u2026'; b.disabled = true; }
+        else { b.textContent = b.dataset.text || b.textContent; b.disabled = false; }
     }
 
     function errorBox(form) {
@@ -128,18 +175,30 @@
         return b;
     }
 
-    function submitForm(form, btn, waitText, fn) {
+    function submitForm(form, b, waitText, fn) {
         form.addEventListener('submit', function (e) {
             e.preventDefault();
             var eb = errorBox(form);
             eb.textContent = '';
             eb.style.display = 'none';
-            busy(btn, true, waitText);
+            busy(b, true, waitText);
             fn(formValues(form)).catch(function (err) {
                 eb.textContent = err.message;
                 eb.style.display = 'block';
-            }).then(function () { busy(btn, false); });
+            }).then(function () { busy(b, false); });
         });
+    }
+
+    function kindOf(d) { return d.type === 'ftp' ? ((d.settings || {}).protocol === 'sftp' ? 'sftp' : 'ftp') : d.type; }
+
+    function destById(id) {
+        for (var i = 0; i < S.destinations.length; i++) { if (S.destinations[i].id === id) { return S.destinations[i]; } }
+        return null;
+    }
+
+    function statusPill(status, text) {
+        var map = { success: 'ok', ok: 'ok', warning: 'warn', failed: 'bad', error: 'bad', reconnect: 'bad', running: 'run', queued: 'run' };
+        return el('span', { class: 'gcb-pill gcb-pill-' + (map[status] || 'idle'), text: text });
     }
 
     // ------------------------------------------------------------ load / render
@@ -160,52 +219,152 @@
         if (active) { refreshTimer = setTimeout(load, 15000); }
     }
 
-    function statusPill(status, text) {
-        var map = { success: 'ok', ok: 'ok', warning: 'warn', failed: 'bad', error: 'bad', reconnect: 'bad', running: 'run', queued: 'run' };
-        return el('span', { class: 'gcb-pill gcb-pill-' + (map[status] || 'idle'), text: text });
-    }
-
     function render() {
+        inline = null;
         root.textContent = '';
-        root.appendChild(el('div', { class: 'gcb-intro' },
-            el('p', { text: 'Send automatic backups of your hosting account to your own Google Drive, OneDrive, Amazon S3 or FTP/SFTP server. Your logins are stored encrypted and are never shown again after you save them.' }),
-            el('p', { class: 'gcb-muted', text: 'Times are server time (' + S.timezone + '). Server time now: ' + S.server_time + '.' })));
-        root.appendChild(renderJobs());
-        root.appendChild(renderDestinations());
-        root.appendChild(renderHistory());
+        if (!S.destinations.length && !S.jobs.length) {
+            root.appendChild(renderWelcome());
+        } else {
+            root.appendChild(renderStats());
+            root.appendChild(renderTabs());
+        }
+        root.appendChild(el('p', { class: 'gcb-foot', text: 'Times are server time (' + S.timezone + '). Server time now: ' + S.server_time + '.' }));
         scheduleRefresh();
     }
 
-    function card(title, action, body) {
-        return el('section', { class: 'gcb-card' }, el('div', { class: 'gcb-card-head' }, el('h2', { text: title }), action), body);
+    // ------------------------------------------------------------ first-time setup
+
+    function providers() {
+        var c = S.capabilities;
+        var p = c.ftp_protocols;
+        var hasFtp = p.some(function (x) { return x !== 'sftp'; });
+        return [
+            { kind: 'gdrive', desc: 'Sign in with your Google account', ok: c.gdrive, open: function () { oauthForm('gdrive', null); } },
+            { kind: 'onedrive', desc: 'Sign in with your Microsoft account', ok: c.onedrive, open: function () { oauthForm('onedrive', null); } },
+            { kind: 's3', desc: 'Also Wasabi, Backblaze B2, Cloudflare R2', ok: true, open: function () { s3Form(null); } },
+            { kind: 'ftp', desc: 'Your own FTP server, encrypted with TLS', ok: hasFtp, open: function () { ftpForm(null, 'ftp'); } },
+            { kind: 'sftp', desc: 'Any server you can log in to over SSH', ok: p.indexOf('sftp') >= 0, open: function () { ftpForm(null, 'sftp'); } }
+        ];
+    }
+
+    function tiles(onPick) {
+        return el('div', { class: 'gcb-tiles' }, providers().map(function (p) {
+            return el('button', { type: 'button', class: 'gcb-tile', disabled: !p.ok, onclick: function () { onPick(p); } },
+                el('span', { class: 'gcb-icobox' }, icon(p.kind)),
+                el('strong', { text: KIND_NAMES[p.kind] }),
+                el('span', { class: 'gcb-tile-desc', text: p.ok ? p.desc : 'Not available on this server yet' }),
+                p.ok ? null : el('span', { class: 'gcb-tile-badge', text: 'Coming soon' }));
+        }));
+    }
+
+    function renderWelcome() {
+        var body = el('div', { class: 'gcb-welcome-body' });
+        function showTiles() {
+            body.textContent = '';
+            body.appendChild(el('div', { class: 'gcb-welcome-head' },
+                el('div', { class: 'gcb-step', text: 'Step 1 of 2' }),
+                el('h2', { text: 'Where should we send your backups?' }),
+                el('p', { class: 'gcb-muted', text: 'Choose a storage service. Next you sign in, or enter its login details, and we test the connection.' })));
+            body.appendChild(tiles(function (p) { p.open(); }));
+        }
+        showTiles();
+        inline = body;
+        return el('section', { class: 'gcb-card gcb-welcome' },
+            el('div', { class: 'gcb-welcome-top' },
+                icon('logo', 'gcb-welcome-logo'),
+                el('div', {},
+                    el('h2', { text: 'Set up automatic backups' }),
+                    el('p', { text: 'Keep a copy of your website, databases and e-mail in your own cloud storage, made automatically on your schedule.' }))),
+            body,
+            el('div', { class: 'gcb-features' },
+                feature('lock', 'Encrypted logins', 'Passwords and keys are stored encrypted and never shown again.'),
+                feature('clock', 'Runs on its own', 'Daily, weekly or monthly, with old backups removed for you.'),
+                feature('restore', 'Easy to restore', 'Full backups use cPanel\u2019s own backup format.')));
+    }
+
+    function feature(ic, title, text) {
+        return el('div', { class: 'gcb-feature' }, el('span', { class: 'gcb-feature-ico' }, icon(ic)), el('div', {}, el('strong', { text: title }), el('span', { text: text })));
+    }
+
+    // ------------------------------------------------------------ dashboard
+
+    function renderStats() {
+        var active = S.jobs.filter(function (j) { return j.enabled; }).length;
+        var bad = S.destinations.filter(function (d) { return d.status === 'reconnect' || d.status === 'error'; }).length;
+        var last = S.history[0];
+        var next = S.jobs.filter(function (j) { return j.next_run > 0; }).sort(function (a, b) { return a.next_run - b.next_run; })[0];
+        function stat(label, value, extra) {
+            return el('div', { class: 'gcb-stat' }, el('span', { class: 'gcb-stat-label', text: label }), el('strong', { class: 'gcb-stat-value', text: value }), extra);
+        }
+        return el('div', { class: 'gcb-stats' },
+            stat('Last backup', last ? last.started_text : 'None yet',
+                last ? statusPill(last.status, last.status === 'success' ? 'Successful' : last.status === 'warning' ? 'Warning' : 'Failed') : el('small', { text: 'Run a job to make your first backup' })),
+            stat('Next backup', next ? next.next_run_text : 'Not scheduled', el('small', { text: next ? next.label : (S.jobs.length ? 'All jobs are paused' : 'Create a backup job') })),
+            stat('Backup jobs', active + ' active', el('small', { text: S.jobs.length + ' of ' + S.limits.max_jobs + ' used' })),
+            stat('Storage', S.destinations.length + ' connected', bad ? statusPill('error', bad + ' need' + (bad === 1 ? 's' : '') + ' attention') : statusPill('ok', 'All working')));
+    }
+
+    function renderTabs() {
+        var defs = [['jobs', 'Backup jobs', S.jobs.length], ['storage', 'Storage', S.destinations.length], ['activity', 'Activity', null]];
+        var panel = el('div', { class: 'gcb-panel', role: 'tabpanel' });
+        var nav = el('div', { class: 'gcb-tabs', role: 'tablist' });
+        function show(id) {
+            tab = id;
+            if (history.replaceState) { history.replaceState(null, '', id === 'jobs' ? location.pathname + location.search : '#' + id); }
+            Array.prototype.forEach.call(nav.children, function (b) {
+                var on = b.dataset.tab === id;
+                b.classList.toggle('gcb-tab-on', on);
+                b.setAttribute('aria-selected', on ? 'true' : 'false');
+            });
+            panel.textContent = '';
+            panel.appendChild(id === 'storage' ? renderStorage() : id === 'activity' ? renderActivity() : renderJobs());
+        }
+        defs.forEach(function (d) {
+            nav.appendChild(el('button', { type: 'button', class: 'gcb-tab', role: 'tab', 'data-tab': d[0], onclick: function () { show(d[0]); } },
+                d[1], d[2] !== null ? el('span', { class: 'gcb-tab-count', text: String(d[2]) }) : null));
+        });
+        var wrap = el('section', { class: 'gcb-card gcb-tabcard' }, nav, panel);
+        show(tab);
+        return wrap;
+    }
+
+    function panelHead(title, text, action) {
+        return el('div', { class: 'gcb-panel-head' }, el('div', {}, el('h3', { text: title }), el('p', { class: 'gcb-muted', text: text })), action);
     }
 
     function renderJobs() {
-        var add = el('button', { type: 'button', class: 'gcb-btn gcb-btn-primary', text: '+ New backup job', onclick: function () { jobForm(null); } });
-        if (!S.destinations.length) { add.disabled = true; add.title = 'Add a storage destination first'; }
+        var add = btn('New backup job', 'primary', function () { jobForm(null); });
+        add.insertBefore(icon('plus'), add.firstChild);
+        if (!S.destinations.length) { add.disabled = true; add.title = 'Connect a storage first'; }
         if (S.jobs.length >= S.limits.max_jobs) { add.disabled = true; add.title = 'You have reached the limit of ' + S.limits.max_jobs + ' jobs'; }
-        var body;
+        var frag = el('div', {}, panelHead('Backup jobs', 'What to back up, where to send it and when.', add));
         if (!S.jobs.length) {
-            body = el('p', { class: 'gcb-empty', text: S.destinations.length ? 'No backup jobs yet. Create one to start automatic backups.' : 'Start by adding a storage destination below, then create a backup job.' });
-        } else {
-            body = el('div', { class: 'gcb-list' }, S.jobs.map(function (j) {
-                var state = j.state === 'running' ? statusPill('running', 'Running now') : j.state === 'queued' ? statusPill('queued', 'Starting\u2026') :
-                    j.last_status ? statusPill(j.last_status, j.last_status === 'success' ? 'Last run OK' : j.last_status === 'warning' ? 'Warning' : 'Last run failed') : statusPill('idle', 'Not run yet');
-                return el('div', { class: 'gcb-row' },
-                    el('div', { class: 'gcb-row-main' },
-                        el('div', { class: 'gcb-row-title' }, el('strong', { text: j.label }), ' ', state, j.enabled ? null : statusPill('idle', 'Paused')),
-                        el('div', { class: 'gcb-row-meta', text: j.backup_type_text + ' \u2192 ' + j.destination_label + ' \u00b7 ' + j.schedule_text + ' \u00b7 keeps ' + j.retention }),
-                        el('div', { class: 'gcb-row-meta' },
-                            j.last_run_text ? 'Last run: ' + j.last_run_text : '',
-                            j.next_run_text ? (j.last_run_text ? ' \u00b7 ' : '') + 'Next run: ' + j.next_run_text : ''),
-                        j.last_message && j.last_status !== 'success' ? el('div', { class: 'gcb-row-msg', text: j.last_message }) : null),
-                    el('div', { class: 'gcb-row-actions' },
-                        el('button', { type: 'button', class: 'gcb-btn', text: 'Run now', disabled: !!j.state, onclick: function (e) { runJob(j, e.target); } }),
-                        el('button', { type: 'button', class: 'gcb-btn', text: 'Edit', onclick: function () { jobForm(j); } }),
-                        el('button', { type: 'button', class: 'gcb-btn gcb-btn-danger', text: 'Delete', disabled: j.state === 'running', onclick: function () { deleteJob(j); } })));
-            }));
+            frag.appendChild(el('div', { class: 'gcb-empty' },
+                el('strong', { text: 'No backup jobs yet' }),
+                el('p', { text: S.destinations.length ? 'Create a job to start automatic backups.' : 'Connect a storage first, then create a job.' }),
+                S.destinations.length ? btn('Create your first backup job', 'primary', function () { jobForm(null); })
+                    : btn('Connect a storage', 'primary', chooseType)));
+            return frag;
         }
-        return card('Backup jobs', add, body);
+        frag.appendChild(el('div', { class: 'gcb-list' }, S.jobs.map(function (j) {
+            var d = destById(j.destination_id);
+            var state = j.state === 'running' ? statusPill('running', 'Running now') : j.state === 'queued' ? statusPill('queued', 'Starting\u2026') :
+                j.last_status ? statusPill(j.last_status, j.last_status === 'success' ? 'Last run OK' : j.last_status === 'warning' ? 'Warning' : 'Last run failed') : statusPill('idle', 'Not run yet');
+            return el('div', { class: 'gcb-row' },
+                el('span', { class: 'gcb-icobox gcb-icobox-sm' }, icon(d ? kindOf(d) : 'logo')),
+                el('div', { class: 'gcb-row-main' },
+                    el('div', { class: 'gcb-row-title' }, el('strong', { text: j.label }), state, j.enabled ? null : statusPill('idle', 'Paused')),
+                    el('div', { class: 'gcb-row-meta', text: j.backup_type_text + ' \u2192 ' + j.destination_label + ' \u00b7 ' + j.schedule_text + ' \u00b7 keeps ' + j.retention }),
+                    el('div', { class: 'gcb-row-meta' },
+                        j.last_run_text ? 'Last run: ' + j.last_run_text : '',
+                        j.next_run_text ? (j.last_run_text ? ' \u00b7 ' : '') + 'Next run: ' + j.next_run_text : ''),
+                    j.last_message && j.last_status !== 'success' ? el('div', { class: 'gcb-row-msg', text: j.last_message }) : null),
+                el('div', { class: 'gcb-row-actions' },
+                    btn('Run now', 'primary', function () { runJob(j); }, { disabled: !!j.state }),
+                    btn('Edit', '', function () { jobForm(j); }),
+                    btn('Delete', 'danger', function () { deleteJob(j); }, { disabled: j.state === 'running' })));
+        })));
+        return frag;
     }
 
     function destDetails(d) {
@@ -215,70 +374,80 @@
         return (d.account ? d.account + ' \u00b7 ' : '') + 'folder "' + (s.folder || '') + '"';
     }
 
-    function renderDestinations() {
-        var add = el('button', { type: 'button', class: 'gcb-btn gcb-btn-primary', text: '+ Add destination', onclick: chooseType });
-        if (S.destinations.length >= S.limits.max_destinations) { add.disabled = true; add.title = 'You have reached the limit of ' + S.limits.max_destinations + ' destinations'; }
-        var body = !S.destinations.length ? el('p', { class: 'gcb-empty', text: 'No storage destinations yet.' }) :
-            el('div', { class: 'gcb-list' }, S.destinations.map(function (d) {
-                var pill = d.status === 'reconnect' ? statusPill('reconnect', 'Needs reconnect') : d.status === 'error' ? statusPill('error', 'Problem') : statusPill('ok', 'Connected');
-                var oauth = d.type === 'gdrive' || d.type === 'onedrive';
-                return el('div', { class: 'gcb-row' },
-                    el('div', { class: 'gcb-row-main' },
-                        el('div', { class: 'gcb-row-title' }, el('span', { class: 'gcb-type gcb-type-' + d.type, text: TYPE_NAMES[d.type] }), ' ', el('strong', { text: d.label }), ' ', pill),
-                        el('div', { class: 'gcb-row-meta', text: destDetails(d) }),
-                        d.fingerprints && d.fingerprints.length ? el('div', { class: 'gcb-row-meta gcb-mono', text: 'Server key: ' + d.fingerprints[0] }) : null),
-                    el('div', { class: 'gcb-row-actions' },
-                        el('button', { type: 'button', class: 'gcb-btn', text: 'Test', onclick: function (e) { testDest(d, e.target); } }),
-                        oauth ? el('button', { type: 'button', class: 'gcb-btn', text: 'Reconnect', onclick: function () { oauthForm(d.type, d); } })
-                            : el('button', { type: 'button', class: 'gcb-btn', text: 'Edit', onclick: function () { (d.type === 's3' ? s3Form : ftpForm)(d); } }),
-                        el('button', { type: 'button', class: 'gcb-btn gcb-btn-danger', text: 'Delete', onclick: function () { deleteDest(d); } })));
-            }));
-        return card('Storage destinations', add, body);
+    function renderStorage() {
+        var full = S.destinations.length >= S.limits.max_destinations;
+        var add = btn('Add storage', 'primary', chooseType, { disabled: full, title: full ? 'You have reached the limit of ' + S.limits.max_destinations + ' storages' : null });
+        add.insertBefore(icon('plus'), add.firstChild);
+        var grid = el('div', { class: 'gcb-dests' }, S.destinations.map(function (d) {
+            var pill = d.status === 'reconnect' ? statusPill('reconnect', 'Needs reconnect') : d.status === 'error' ? statusPill('error', 'Problem') : statusPill('ok', 'Connected');
+            var oauth = d.type === 'gdrive' || d.type === 'onedrive';
+            var kind = kindOf(d);
+            return el('div', { class: 'gcb-dest' },
+                el('div', { class: 'gcb-dest-top' },
+                    el('span', { class: 'gcb-icobox' }, icon(kind)),
+                    el('div', { class: 'gcb-dest-name' }, el('strong', { text: d.label }), el('span', { text: KIND_NAMES[kind] })),
+                    pill),
+                el('div', { class: 'gcb-dest-meta', text: destDetails(d) }),
+                d.fingerprints && d.fingerprints.length ? el('div', { class: 'gcb-dest-meta gcb-mono', text: 'Server key: ' + d.fingerprints[0] }) : null,
+                el('div', { class: 'gcb-dest-actions' },
+                    btn('Test', '', function (e) { testDest(d, e.currentTarget); }),
+                    oauth ? btn('Reconnect', '', function () { oauthForm(d.type, d); })
+                        : btn('Edit', '', function () { (d.type === 's3' ? s3Form(d) : ftpForm(d)); }),
+                    btn('Delete', 'danger', function () { deleteDest(d); })));
+        }));
+        if (!full) {
+            grid.appendChild(el('button', { type: 'button', class: 'gcb-dest gcb-dest-add', onclick: chooseType },
+                el('span', { class: 'gcb-dest-add-ico' }, icon('plus')), el('strong', { text: 'Add another storage' }),
+                el('span', { text: 'Google Drive, OneDrive, Amazon S3, FTP or SFTP' })));
+        }
+        return el('div', {}, panelHead('Storage', 'Where your backups are sent. Logins are stored encrypted.', add), grid);
     }
 
-    function renderHistory() {
-        var body = !S.history.length ? el('p', { class: 'gcb-empty', text: 'Nothing has run yet.' }) :
-            el('table', { class: 'gcb-table' },
-                el('thead', {}, el('tr', {}, el('th', { text: 'Started' }), el('th', { text: 'Job' }), el('th', { text: 'Result' }), el('th', { text: 'Details' }))),
-                el('tbody', {}, S.history.map(function (h) {
-                    return el('tr', {},
-                        el('td', { text: h.started_text + (h.manual ? ' (manual)' : '') }),
-                        el('td', { text: h.label }),
-                        el('td', {}, statusPill(h.status, h.status === 'success' ? 'OK' : h.status === 'warning' ? 'Warning' : 'Failed')),
-                        el('td', { class: 'gcb-small', text: h.message }));
-                })));
-        return card('Recent activity', null, body);
+    function renderActivity() {
+        var head = panelHead('Activity', 'The last ' + S.history.length + ' backups.', null);
+        if (!S.history.length) {
+            return el('div', {}, head, el('div', { class: 'gcb-empty' }, el('strong', { text: 'Nothing has run yet' }), el('p', { text: 'Backups appear here after they run.' })));
+        }
+        return el('div', {}, head, el('div', { class: 'gcb-table-wrap' }, el('table', { class: 'gcb-table' },
+            el('thead', {}, el('tr', {}, el('th', { text: 'Started' }), el('th', { text: 'Job' }), el('th', { text: 'Result' }), el('th', { text: 'Size' }), el('th', { text: 'Details' }))),
+            el('tbody', {}, S.history.map(function (h) {
+                return el('tr', {},
+                    el('td', { class: 'gcb-nowrap', text: h.started_text + (h.manual ? ' (manual)' : '') }),
+                    el('td', { text: h.label }),
+                    el('td', {}, statusPill(h.status, h.status === 'success' ? 'OK' : h.status === 'warning' ? 'Warning' : 'Failed')),
+                    el('td', { class: 'gcb-nowrap', text: h.size_text || '\u2013' }),
+                    el('td', { class: 'gcb-small', text: h.message }));
+            })))));
     }
 
     // ------------------------------------------------------------ destinations
 
     function chooseType() {
-        var c = S.capabilities;
-        function opt(type, desc, enabled, onPick) {
-            return el('button', { type: 'button', class: 'gcb-choice', disabled: !enabled, onclick: function () { dlg.close(); onPick(); } },
-                el('strong', { text: TYPE_NAMES[type] }),
-                el('span', { text: enabled ? desc : 'Not available on this server yet.' }));
-        }
-        var dlg = modal('Add a storage destination', el('div', { class: 'gcb-choices' },
-            opt('gdrive', 'Sign in with your Google account. No setup needed.', c.gdrive, function () { oauthForm('gdrive', null); }),
-            opt('onedrive', 'Sign in with your Microsoft account. No setup needed.', c.onedrive, function () { oauthForm('onedrive', null); }),
-            opt('s3', 'Amazon S3, Wasabi, Backblaze B2, Cloudflare R2 or any S3-compatible storage.', true, function () { s3Form(null); }),
-            opt('ftp', 'Your own server over FTPS or SFTP.', c.ftp_protocols.length > 0, function () { ftpForm(null); })));
+        var dlg = modal('Add storage', el('div', { class: 'gcb-modal-body' },
+            el('p', { class: 'gcb-muted', text: 'Choose where to send your backups.' }),
+            tiles(function (p) { dlg.close(); p.open(); })));
+    }
+
+    function afterConnect(r) {
+        toast(r.message || 'Connected.');
+        return load().then(function () {
+            if (!S.jobs.length && r.destination) { jobForm(null, r.destination.id); }
+        });
     }
 
     function oauthForm(type, existing) {
-        var name = TYPE_NAMES[type];
-        var btn = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary', text: existing ? 'Reconnect ' + name : 'Connect ' + name });
+        var name = KIND_NAMES[type];
+        var who = type === 'gdrive' ? 'Google' : 'Microsoft';
+        var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary gcb-btn-lg', text: existing ? 'Sign in again with ' + who : 'Sign in with ' + who });
         var form = el('form', { class: 'gcb-form', novalidate: true },
-            existing ? el('p', { text: 'Sign in again to renew access for "' + existing.label + '".' }) : [
-                field('Name', input('label', name, { maxlength: 60, required: true }), 'Shown in your list of destinations.'),
-                field('Folder name', input('folder', 'GenHost Backups', { maxlength: 80 }), type === 'gdrive' ? 'Created in your Google Drive.' : 'Created in OneDrive under Apps.')
-            ],
-            el('p', { class: 'gcb-muted', text: 'A new tab will open on ' + (type === 'gdrive' ? 'Google' : 'Microsoft') + '\u2019s own sign-in page. We never see your password. ' + (type === 'gdrive' ? 'This app can only see the backup files it creates, not the rest of your Drive.' : 'This app can only see its own folder, not the rest of your OneDrive.') }),
-            el('div', { class: 'gcb-form-actions' }, btn));
+            existing ? el('p', { text: 'Sign in again to renew access for "' + existing.label + '".' }) : el('div', { class: 'gcb-grid' },
+                field('Name', input('label', name, { maxlength: 60, required: true }), 'Shown in your list of storages.'),
+                field('Folder name', input('folder', 'GenHost Backups', { maxlength: 80 }), type === 'gdrive' ? 'Created in your Google Drive.' : 'Created in OneDrive under Apps.')),
+            el('div', { class: 'gcb-note' }, icon('lock'), el('span', { text: 'A new tab opens on ' + who + '\u2019s own sign-in page. We never see your password. ' + (type === 'gdrive' ? 'This app can only see the backup files it creates, not the rest of your Drive.' : 'This app can only see its own folder, not the rest of your OneDrive.') })),
+            el('div', { class: 'gcb-form-actions' }, b));
         var stop = false;
-        var dlg = modal(existing ? 'Reconnect ' + name : 'Connect ' + name, form, function () { stop = true; });
-        submitForm(form, btn, 'Waiting for sign-in\u2026', function (v) {
+        var dlg = openView(existing ? 'Reconnect ' + name : 'Connect ' + name, form, function () { stop = true; }, type);
+        submitForm(form, b, 'Waiting for sign-in\u2026', function (v) {
             // Open the tab now (inside the click) so popup blockers allow it; navigate once we have the URL.
             var win = window.open('about:blank', '_blank');
             if (win) { try { win.opener = null; } catch (e) { /* ignore */ } }
@@ -294,9 +463,10 @@
                         if (Date.now() - started > 14 * 60 * 1000) { reject(new Error('The sign-in took too long. Please try again.')); return; }
                         api('oauth_poll', { state: r.state }).then(function (p) {
                             if (p.status === 'done') {
+                                stop = true;
                                 dlg.close();
-                                toast(p.message || (name + ' connected.'));
-                                load();
+                                if (existing) { toast(p.message || (name + ' reconnected.')); load(); }
+                                else { afterConnect(p); }
                                 resolve();
                             } else { setTimeout(poll, 3000); }
                         }).catch(reject);
@@ -308,94 +478,100 @@
 
     function s3Form(d) {
         var s = d ? d.settings : {};
-        var btn = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary', text: d ? 'Test and save' : 'Test and add' });
+        var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary gcb-btn-lg', text: d ? 'Test and save' : 'Test and connect' });
         var classes = S.capabilities.storage_classes.map(function (c) { return [c, c === '' ? 'Default (Standard)' : c]; });
         var form = el('form', { class: 'gcb-form', novalidate: true },
             field('Name', input('label', d ? d.label : 'Amazon S3', { maxlength: 60 })),
             el('div', { class: 'gcb-grid' },
-                field('Bucket', input('bucket', s.bucket, { maxlength: 63 })),
-                field('Region', input('region', s.region || 'us-east-1', { maxlength: 40 }), 'e.g. us-east-1, ap-south-1. Cloudflare R2: auto')),
-            field('Endpoint (leave empty for Amazon S3)', input('endpoint', s.endpoint, { maxlength: 255, placeholder: 's3.wasabisys.com' }),
-                'Wasabi: s3.<region>.wasabisys.com \u00b7 Backblaze B2: s3.<region>.backblazeb2.com \u00b7 R2: <account-id>.r2.cloudflarestorage.com'),
-            field('Folder inside the bucket (optional)', input('prefix', s.prefix, { maxlength: 255, placeholder: 'backups/mysite' })),
-            el('div', { class: 'gcb-grid' },
                 field('Access Key ID', input('access_key', '', { maxlength: 128, placeholder: d ? 'Saved (' + (d.access_key_hint || '') + '); leave empty to keep' : '' })),
                 field('Secret Access Key', input('secret_key', '', { type: 'password', maxlength: 256, autocomplete: 'new-password', placeholder: d ? 'Saved; leave empty to keep' : '' }))),
             el('div', { class: 'gcb-grid' },
-                field('Storage class', select('storage_class', classes, s.storage_class || '')),
-                el('div', { class: 'gcb-field' }, checkbox('path_style', 'Use path-style addressing (some S3-compatible services need this)', !!s.path_style))),
-            el('p', { class: 'gcb-muted', text: 'Tip: create a key that can only access this one bucket (it needs to upload, list and delete files).' }),
-            el('div', { class: 'gcb-form-actions' }, btn));
-        var dlg = modal(d ? 'Edit S3 destination' : 'Add Amazon S3 / S3-compatible storage', form);
-        submitForm(form, btn, 'Testing the connection\u2026', function (v) {
+                field('Bucket', input('bucket', s.bucket, { maxlength: 63 })),
+                field('Region', input('region', s.region || 'us-east-1', { maxlength: 40 }), 'e.g. us-east-1, ap-south-1. Cloudflare R2: auto')),
+            field('Folder inside the bucket (optional)', input('prefix', s.prefix, { maxlength: 255, placeholder: 'backups/mysite' })),
+            el('details', { class: 'gcb-more', open: d && (s.endpoint || s.path_style || s.storage_class) ? true : null },
+                el('summary', { text: 'Other S3-compatible services and advanced options' }),
+                field('Endpoint (leave empty for Amazon S3)', input('endpoint', s.endpoint, { maxlength: 255, placeholder: 's3.wasabisys.com' }),
+                    'Wasabi: s3.<region>.wasabisys.com \u00b7 Backblaze B2: s3.<region>.backblazeb2.com \u00b7 R2: <account-id>.r2.cloudflarestorage.com'),
+                el('div', { class: 'gcb-grid' },
+                    field('Storage class', select('storage_class', classes, s.storage_class || '')),
+                    el('div', { class: 'gcb-field' }, checkbox('path_style', 'Use path-style addressing (some S3-compatible services need this)', !!s.path_style)))),
+            el('div', { class: 'gcb-note' }, icon('lock'), el('span', { text: 'Tip: create a key that can only access this one bucket. It needs to upload, list and delete files.' })),
+            el('div', { class: 'gcb-form-actions' }, b));
+        var dlg = openView(d ? 'Edit Amazon S3 storage' : 'Connect Amazon S3', form, null, 's3');
+        submitForm(form, b, 'Testing the connection\u2026', function (v) {
             return api('dest_save', {
                 id: d ? d.id : '', type: 's3', label: v.label,
                 settings: { bucket: v.bucket, region: v.region, endpoint: v.endpoint, prefix: v.prefix, storage_class: v.storage_class, path_style: v.path_style },
                 secrets: { access_key: v.access_key, secret_key: v.secret_key }
-            }).then(function (r) { dlg.close(); toast(r.message); load(); });
+            }).then(function (r) { dlg.close(); if (d) { toast(r.message); load(); } else { afterConnect(r); } });
         });
     }
 
-    function ftpForm(d) {
+    /** mode: 'sftp' (SSH only) or 'ftp' (FTPS / FTP). When editing it follows the saved protocol. */
+    function ftpForm(d, mode) {
         var s = d ? d.settings : {};
-        var protos = S.capabilities.ftp_protocols;
+        if (d) { mode = s.protocol === 'sftp' ? 'sftp' : 'ftp'; }
+        var sftp = mode === 'sftp';
+        var protos = S.capabilities.ftp_protocols.filter(function (p) { return sftp ? p === 'sftp' : p !== 'sftp'; });
+        if (!protos.length) { toast('This connection type is not available on this server.', 'error'); return; }
         var proto = s.protocol && protos.indexOf(s.protocol) >= 0 ? s.protocol : protos[0];
-        var btn = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary', text: d ? 'Test and save' : 'Test and add' });
+        var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary gcb-btn-lg', text: d ? 'Test and save' : 'Test and connect' });
         var portInput = input('port', s.port || PROTO_PORTS[proto], { type: 'number', min: 1, max: 65535 });
-        var protoSel = select('protocol', protos.map(function (p) { return [p, PROTO_NAMES[p] || p]; }), proto);
+        var protoSel = sftp ? input('protocol', 'sftp', { type: 'hidden' }) : select('protocol', protos.map(function (p) { return [p, PROTO_NAMES[p] || p]; }), proto);
         var plainWarn = el('div', { class: 'gcb-alert gcb-alert-warn', text: 'Plain FTP sends your password and files unencrypted. Use FTPS or SFTP if your server supports it.' });
         var tlsRow = el('div', { class: 'gcb-field' }, checkbox('verify_tls', 'Verify the server\u2019s TLS certificate (recommended)', d ? !!s.verify_tls : true));
-        var rescan = d && s.protocol === 'sftp' ? el('div', { class: 'gcb-field' }, checkbox('rescan_key', 'The server key has changed: read it again', false)) : null;
+        var rescan = sftp && d ? el('div', { class: 'gcb-field' }, checkbox('rescan_key', 'The server key has changed: read it again', false)) : null;
         function sync() {
             var p = protoSel.value;
             plainWarn.style.display = p === 'ftp' ? 'block' : 'none';
             tlsRow.style.display = (p === 'ftps' || p === 'ftps_implicit') ? 'block' : 'none';
-            if (rescan) { rescan.style.display = p === 'sftp' ? 'block' : 'none'; }
         }
-        protoSel.addEventListener('change', function () { portInput.value = PROTO_PORTS[protoSel.value]; sync(); });
+        if (!sftp) { protoSel.addEventListener('change', function () { portInput.value = PROTO_PORTS[protoSel.value]; sync(); }); }
         var form = el('form', { class: 'gcb-form', novalidate: true },
-            field('Name', input('label', d ? d.label : 'My backup server', { maxlength: 60 })),
-            field('Connection type', protoSel),
+            field('Name', input('label', d ? d.label : (sftp ? 'My SFTP server' : 'My FTP server'), { maxlength: 60 })),
+            sftp ? protoSel : field('Connection type', protoSel),
             plainWarn,
             el('div', { class: 'gcb-grid gcb-grid-hostport' },
-                field('Server', input('host', s.host, { maxlength: 253, placeholder: 'backup.example.com' })),
+                field('Server', input('host', s.host, { maxlength: 253, placeholder: 'backup.example.com or 203.0.113.10' })),
                 field('Port', portInput)),
             el('div', { class: 'gcb-grid' },
-                field('User name', input('username', s.username, { maxlength: 128 })),
-                field('Password', input('password', '', { type: 'password', maxlength: 256, autocomplete: 'new-password', placeholder: d ? 'Saved; leave empty to keep' : '' }))),
-            field('Folder (optional)', input('dir', s.dir, { maxlength: 255, placeholder: 'backups' }), 'Start with / for a full path (e.g. /home/backups). Without /, it is inside the folder you land in after logging in. Created if missing.'),
+                field(sftp ? 'SSH user name' : 'FTP user name', input('username', s.username, { maxlength: 128 })),
+                field(sftp ? 'SSH password' : 'FTP password', input('password', '', { type: 'password', maxlength: 256, autocomplete: 'new-password', placeholder: d ? 'Saved; leave empty to keep' : '' }))),
+            field('Folder (optional)', input('dir', s.dir, { maxlength: 255, placeholder: sftp ? '/home/backups' : 'backups' }), 'Start with / for a full path (e.g. /home/backups). Without /, it is inside the folder you land in after logging in. Created if missing.'),
             tlsRow, rescan,
-            el('p', { class: 'gcb-muted', text: 'For SFTP, the server\u2019s key is recorded when you save, and later connections must show the same key.' }),
-            el('div', { class: 'gcb-form-actions' }, btn));
+            el('div', { class: 'gcb-note' }, icon('lock'), el('span', { text: sftp ? 'The server\u2019s SSH key is recorded when you connect, and later connections must show the same key.' : 'Your password is stored encrypted and is never shown again.' })),
+            el('div', { class: 'gcb-form-actions' }, b));
         sync();
-        var dlg = modal(d ? 'Edit FTP / SFTP destination' : 'Add FTP / SFTP server', form);
-        submitForm(form, btn, 'Testing the connection\u2026', function (v) {
+        var dlg = openView(d ? 'Edit ' + KIND_NAMES[mode] + ' storage' : 'Connect ' + (sftp ? 'an SFTP (SSH) server' : 'an FTP server'), form, null, mode);
+        submitForm(form, b, 'Testing the connection\u2026', function (v) {
             return api('dest_save', {
                 id: d ? d.id : '', type: 'ftp', label: v.label,
                 settings: { protocol: v.protocol, host: v.host, port: v.port, dir: v.dir, verify_tls: v.verify_tls, rescan_key: !!v.rescan_key },
                 secrets: { username: v.username, password: v.password }
-            }).then(function (r) { dlg.close(); toast(r.message); load(); });
+            }).then(function (r) { dlg.close(); if (d) { toast(r.message); load(); } else { afterConnect(r); } });
         });
     }
 
-    function testDest(d, btn) {
-        busy(btn, true, 'Testing\u2026');
+    function testDest(d, b) {
+        busy(b, true, 'Testing\u2026');
         api('dest_test', { id: d.id }).then(function (r) {
             toast(r.message, r.ok ? 'ok' : 'error');
             load();
-        }).catch(function (err) { toast(err.message, 'error'); }).then(function () { busy(btn, false); });
+        }).catch(function (err) { toast(err.message, 'error'); busy(b, false); });
     }
 
     function deleteDest(d) {
-        confirmBox('Delete "' + d.label + '"?', 'Its saved login will be erased from this server. Backups already uploaded stay in your storage.', 'Delete', function () {
+        confirmBox('Delete "' + d.label + '"?', 'Its saved login will be erased from this server. Backups already uploaded stay in your storage.', 'Delete', 'danger', function () {
             return api('dest_delete', { id: d.id }).then(function (r) { toast(r.message); load(); });
         });
     }
 
     // ------------------------------------------------------------ jobs
 
-    function jobForm(j) {
-        var btn = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary', text: j ? 'Save job' : 'Create job' });
+    function jobForm(j, presetDest) {
+        var first = !j && !S.jobs.length;
+        var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary gcb-btn-lg', text: j ? 'Save job' : 'Create job' });
         var types = Object.keys(S.capabilities.backup_types).map(function (k) { return [k, S.capabilities.backup_types[k]]; });
         var hours = []; for (var h = 0; h < 24; h++) { hours.push([h, (h < 10 ? '0' : '') + h + ':00 \u2013 ' + (h < 10 ? '0' : '') + h + ':59']); }
         var mdays = []; for (var md = 1; md <= 28; md++) { mdays.push([md, String(md)]); }
@@ -405,11 +581,12 @@
         function sync() { wdField.style.display = freqSel.value === 'weekly' ? '' : 'none'; mdField.style.display = freqSel.value === 'monthly' ? '' : 'none'; }
         freqSel.addEventListener('change', sync);
         var form = el('form', { class: 'gcb-form', novalidate: true },
+            first ? el('div', { class: 'gcb-note gcb-note-ok' }, el('span', { text: 'Storage connected. Now choose what to back up and when.' })) : null,
             field('Job name', input('label', j ? j.label : 'Daily backup', { maxlength: 60 })),
             el('div', { class: 'gcb-grid' },
                 field('What to back up', select('backup_type', types, j ? j.backup_type : 'full'),
-                    'Full account includes files, databases, e-mail and settings (restored by our support team).'),
-                field('Where to send it', select('destination_id', S.destinations.map(function (d) { return [d.id, d.label + ' (' + TYPE_NAMES[d.type] + ')']; }), j ? j.destination_id : ''))),
+                    'Full account includes files, databases, e-mail and settings, in cPanel\u2019s backup format.'),
+                field('Where to send it', select('destination_id', S.destinations.map(function (d) { return [d.id, d.label + ' (' + KIND_NAMES[kindOf(d)] + ')']; }), j ? j.destination_id : (presetDest || '')))),
             el('div', { class: 'gcb-grid' },
                 field('How often', freqSel),
                 field('Start time (server time)', select('hour', hours, j ? j.hour : 2), 'The exact minute is picked for you to spread the load.')),
@@ -418,31 +595,31 @@
                 field('Backups to keep', input('retention', j ? j.retention : 7, { type: 'number', min: 1, max: S.limits.max_retention }), 'Older backups made by this job are deleted from your storage. Max ' + S.limits.max_retention + '.'),
                 field('E-mail me', select('notify', [['failure', 'Only when a backup fails'], ['always', 'After every backup'], ['never', 'Never']], j ? j.notify : 'failure'))),
             el('div', { class: 'gcb-field' }, checkbox('enabled', 'Job is active (runs on schedule)', j ? j.enabled : true)),
-            el('div', { class: 'gcb-form-actions' }, btn));
+            el('div', { class: 'gcb-form-actions' }, first ? btn('Later', '', function () { dlg.close(); }) : null, b));
         sync();
-        var dlg = modal(j ? 'Edit backup job' : 'New backup job', form);
-        submitForm(form, btn, 'Saving\u2026', function (v) {
+        var dlg = modal(j ? 'Edit backup job' : first ? 'Step 2 of 2: Schedule your backups' : 'New backup job', form);
+        submitForm(form, b, 'Saving\u2026', function (v) {
             v.id = j ? j.id : '';
-            return api('job_save', v).then(function (r) { dlg.close(); toast(r.message); load(); });
+            return api('job_save', v).then(function (r) { dlg.close(); toast(r.message); tab = 'jobs'; load(); });
         });
     }
 
-    function runJob(j, btn) {
-        confirmBox('Run "' + j.label + '" now?', 'You can start up to ' + S.limits.manual_runs_per_day + ' backups by hand per day.', 'Run now', function () {
+    function runJob(j) {
+        confirmBox('Run "' + j.label + '" now?', 'You can start up to ' + S.limits.manual_runs_per_day + ' backups by hand per day.', 'Run now', 'primary', function () {
             return api('job_run', { id: j.id }).then(function (r) { toast(r.message); load(); });
         });
     }
 
     function deleteJob(j) {
-        confirmBox('Delete the job "' + j.label + '"?', 'Backups already uploaded stay in your storage.', 'Delete', function () {
+        confirmBox('Delete the job "' + j.label + '"?', 'Backups already uploaded stay in your storage.', 'Delete', 'danger', function () {
             return api('job_delete', { id: j.id }).then(function (r) { toast(r.message); load(); });
         });
     }
 
-    function confirmBox(title, text, okText, action) {
-        var ok = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary', text: okText });
+    function confirmBox(title, text, okText, okKind, action) {
+        var ok = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-' + (okKind === 'danger' ? 'danger-solid' : 'primary'), text: okText });
         var form = el('form', { class: 'gcb-form' }, el('p', { text: text }),
-            el('div', { class: 'gcb-form-actions' }, el('button', { type: 'button', class: 'gcb-btn', text: 'Cancel', onclick: function () { dlg.close(); } }), ok));
+            el('div', { class: 'gcb-form-actions' }, btn('Cancel', '', function () { dlg.close(); }), ok));
         var dlg = modal(title, form);
         submitForm(form, ok, 'Please wait\u2026', function () { return action().then(function () { dlg.close(); }); });
     }

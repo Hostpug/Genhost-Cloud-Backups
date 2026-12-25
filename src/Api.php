@@ -154,6 +154,7 @@ final class Api
             'enabled' => !empty($j['enabled']),
             'notify' => $j['notify'] ?? 'failure',
             'state' => $running ? 'running' : ($queued ? 'queued' : ''),
+            'next_run' => !empty($j['enabled']) ? (int) ($j['next_run'] ?? 0) : 0,
             'next_run_text' => !empty($j['enabled']) ? self::when((int) ($j['next_run'] ?? 0)) : '',
             'last_run_text' => self::when((int) ($j['last_run'] ?? 0)),
             'last_status' => $j['last_status'] ?? '',
