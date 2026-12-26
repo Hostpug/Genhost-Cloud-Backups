@@ -180,6 +180,8 @@
         var out = {};
         Array.prototype.forEach.call(form.elements, function (e) {
             if (!e.name) { return; }
+            // Radio buttons share one name: only the chosen one counts.
+            if (e.type === 'radio') { if (e.checked) { out[e.name] = e.value; } return; }
             out[e.name] = e.type === 'checkbox' ? e.checked : e.value;
         });
         return out;
@@ -686,7 +688,8 @@
         sync();
         submitForm(form, b, 'Starting\u2026', function (v) {
             return api('restore_start', {
-                dest_id: d.id, file_id: f.id, mode: 'restore', target: v.target || 'new', confirm: !!v.confirm,
+                // The confirmation only counts while it is shown (it can stay ticked after being hidden).
+                dest_id: d.id, file_id: f.id, mode: 'restore', target: v.target || 'new', confirm: confirm.style.display !== 'none' && !!v.confirm,
                 files: full ? !!v.files : hasFiles, databases: full ? !!v.databases : hasDbs
             }).then(function (r) { dlg.close(); toast(r.message); load(); });
         });
