@@ -274,19 +274,19 @@
         root.textContent = '';
         if (S.license && !S.license.active) {
             // The server's license is not active: everything is paused, so show only why.
-            root.appendChild(el('div', { class: 'gcb-single' }, brandBar(),
+            root.appendChild(el('div', { class: 'gcb-single' }, intro(),
                 el('div', { class: 'gcb-alert gcb-alert-error', role: 'alert', text: S.license.message })));
             return;
         }
         if (!S.destinations.length && !S.jobs.length) {
-            root.appendChild(el('div', { class: 'gcb-single' }, brandBar(), renderWelcome(), footNote()));
+            root.appendChild(el('div', { class: 'gcb-single' }, intro(), renderWelcome(), footNote()));
             scheduleRefresh();
             return;
         }
         if (!tabDef(tab)) { tab = 'overview'; }
         var def = tabDef(tab);
-        var main = el('div', { class: 'gcb-main' }, pageHead(def), renderTab(tab), footNote());
-        root.appendChild(el('div', { class: 'gcb-shell' }, sidebar(), main));
+        root.appendChild(el('div', { class: 'gcb-page' }, intro(), tabsNav(),
+            el('div', { class: 'gcb-panel' }, pageHead(def), renderTab(tab)), footNote()));
         scheduleRefresh();
     }
 
@@ -314,37 +314,28 @@
         return el('p', { class: 'gcb-foot', text: 'Times are shown in server time (' + S.timezone + '). Current server time: ' + S.server_time + '.' });
     }
 
-    function brandBar() {
-        return el('div', { class: 'gcb-brandbar' },
-            el('span', { class: 'gcb-brandbar-logo' }, icon('logo')),
-            el('div', {}, el('strong', { text: 'Gryphon Backup' }),
-                el('span', { text: 'Automatic backups of your website, databases and e-mail to your own storage.' })));
+    /** cPanel already shows the page title, so the page starts with one line about what it does. */
+    function intro() {
+        return el('p', { class: 'gcb-intro', text: 'Automatic backups of your website, databases and e-mail to your own storage.' });
     }
 
-    function sidebar() {
+    function tabsNav() {
         var bad = S.destinations.some(function (d) { return d.status === 'reconnect' || d.status === 'error'; });
         var failed = S.jobs.some(function (j) { return j.last_status === 'failed'; });
-        return el('aside', { class: 'gcb-side' },
-            el('div', { class: 'gcb-side-brand' },
-                el('span', { class: 'gcb-side-logo' }, icon('logo')),
-                el('div', {}, el('strong', { text: 'Gryphon Backup' }), el('span', { text: 'Account backups' }))),
-            el('nav', { class: 'gcb-nav', 'aria-label': 'Gryphon Backup' }, TABS.map(function (t) {
-                var on = t[0] === tab;
-                var count = t[0] === 'jobs' ? S.jobs.length : t[0] === 'storage' ? S.destinations.length : null;
-                var alert = (t[0] === 'storage' && bad) || (t[0] === 'jobs' && failed);
-                return el('button', { type: 'button', class: 'gcb-nav-btn' + (on ? ' gcb-nav-on' : ''), 'aria-current': on ? 'page' : null, onclick: function () { go(t[0]); } },
-                    icon(t[2]), el('span', { class: 'gcb-nav-label', text: t[1] }),
-                    alert ? el('span', { class: 'gcb-nav-alert', title: 'Needs attention', 'aria-label': 'Needs attention' })
-                        : count !== null ? el('span', { class: 'gcb-nav-count', text: String(count) }) : null);
-            })),
-            el('div', { class: 'gcb-side-help' },
-                el('strong', { text: 'Need help?' }),
-                el('span', { text: 'Your hosting provider can help with storage setup and restores.' })));
+        return el('nav', { class: 'gcb-tabs', 'aria-label': 'Gryphon Backup sections' }, TABS.map(function (t) {
+            var on = t[0] === tab;
+            var count = t[0] === 'jobs' ? S.jobs.length : t[0] === 'storage' ? S.destinations.length : null;
+            var alert = (t[0] === 'storage' && bad) || (t[0] === 'jobs' && failed);
+            return el('button', { type: 'button', class: 'gcb-tab' + (on ? ' gcb-tab-on' : ''), 'aria-current': on ? 'page' : null, onclick: function () { go(t[0]); } },
+                t[1],
+                alert ? el('span', { class: 'gcb-tab-alert', title: 'Needs attention', 'aria-label': 'Needs attention' })
+                    : count !== null ? el('span', { class: 'gcb-tab-count', text: String(count) }) : null);
+        }));
     }
 
     function pageHead(def) {
         return el('div', { class: 'gcb-head' },
-            el('div', { class: 'gcb-head-text' }, el('h1', { text: def[1] }), el('p', { text: def[3] })),
+            el('div', { class: 'gcb-head-text' }, el('h2', { text: def[1] }), el('p', { text: def[3] })),
             el('div', { class: 'gcb-head-actions' }, headActions(def[0])));
     }
 
@@ -632,35 +623,29 @@
     }
 
     function renderStorage() {
-        var full = S.destinations.length >= S.limits.max_destinations;
-        var grid = el('div', { class: 'gcb-dests' }, S.destinations.map(function (d) {
-            var st = d.status === 'reconnect' ? chip('bad', 'Sign-in expired') : d.status === 'error' ? chip('bad', 'Problem') : chip('ok', 'Connected');
-            var oauth = d.type === 'gdrive' || d.type === 'onedrive';
-            var kind = kindOf(d);
-            var used = S.jobs.filter(function (j) { return j.destination_id === d.id; }).length;
-            function row(k, v, cls) { return [el('dt', { text: k }), el('dd', { class: cls || null, text: v })]; }
-            return el('div', { class: 'gcb-dest' },
-                el('div', { class: 'gcb-dest-top' },
-                    el('span', { class: 'gcb-icobox' }, icon(kind)),
-                    el('div', { class: 'gcb-dest-name' }, el('strong', { text: d.label }), el('span', { text: KIND_NAMES[kind] })),
-                    st),
-                el('dl', { class: 'gcb-dl' },
-                    row('Location', destDetails(d)),
-                    row('Used by', used ? used + ' backup job' + (used === 1 ? '' : 's') : 'No backup jobs'),
-                    d.fingerprints && d.fingerprints.length ? row('Server key', d.fingerprints[0], 'gcb-mono') : null),
-                el('div', { class: 'gcb-dest-actions' },
-                    iconBtn('Test', 'plug', '', function (e) { testDest(d, e.currentTarget); }, { title: 'Test the connection' }),
-                    oauth ? iconBtn('Sign in again', 'refresh', '', function () { oauthForm(d.type, d); })
-                        : iconBtn('Edit', 'edit', '', function () { (d.type === 's3' ? s3Form(d) : d.type === 'bunny' ? bunnyForm(d) : ftpForm(d)); }),
-                    el('span', { class: 'gcb-grow' }),
-                    iconOnly('trash', 'Remove storage', 'danger', function () { deleteDest(d); })));
-        }));
-        if (!full) {
-            grid.appendChild(el('button', { type: 'button', class: 'gcb-dest gcb-dest-add', onclick: chooseType },
-                el('span', { class: 'gcb-dest-add-ico' }, icon('plus')), el('strong', { text: 'Add storage' }),
-                el('span', { text: 'Google Drive, OneDrive, Amazon S3, Bunny, FTP or SFTP' })));
+        if (!S.destinations.length) {
+            return emptyState('No storage connected', 'Add a storage destination to receive your backups.', btn('Add storage', 'primary', chooseType));
         }
-        return grid;
+        return el('div', { class: 'gcb-table-wrap' }, el('table', { class: 'gcb-table gcb-mid' },
+            el('thead', {}, el('tr', {}, el('th', { text: 'Name' }), el('th', { text: 'Location' }), el('th', { text: 'Used by' }), el('th', { text: 'Status' }), el('th', { class: 'gcb-right', text: 'Actions' }))),
+            el('tbody', {}, S.destinations.map(function (d) {
+                var st = d.status === 'reconnect' ? chip('bad', 'Sign-in expired') : d.status === 'error' ? chip('bad', 'Problem') : chip('ok', 'Connected');
+                var oauth = d.type === 'gdrive' || d.type === 'onedrive';
+                var kind = kindOf(d);
+                var used = S.jobs.filter(function (j) { return j.destination_id === d.id; }).length;
+                return el('tr', {},
+                    el('td', {}, el('div', { class: 'gcb-cell-dest' }, el('span', { class: 'gcb-icobox gcb-icobox-xs' }, icon(kind)),
+                        el('div', {}, el('strong', { class: 'gcb-cell-title', text: d.label }), el('span', { class: 'gcb-sub', text: KIND_NAMES[kind] })))),
+                    el('td', {}, el('span', { class: 'gcb-loc', text: destDetails(d) }),
+                        d.fingerprints && d.fingerprints.length ? el('span', { class: 'gcb-sub gcb-mono', text: 'Server key: ' + d.fingerprints[0] }) : null),
+                    el('td', { class: 'gcb-nowrap', text: used ? used + ' backup job' + (used === 1 ? '' : 's') : 'Not used' }),
+                    el('td', {}, st),
+                    el('td', { class: 'gcb-right' }, el('div', { class: 'gcb-row-actions' },
+                        btn('Test', '', function (e) { testDest(d, e.currentTarget); }, { title: 'Test the connection' }),
+                        oauth ? btn('Sign in again', '', function () { oauthForm(d.type, d); })
+                            : btn('Edit', '', function () { (d.type === 's3' ? s3Form(d) : d.type === 'bunny' ? bunnyForm(d) : ftpForm(d)); }),
+                        iconOnly('trash', 'Remove storage', 'danger', function () { deleteDest(d); }))));
+            }))));
     }
 
     // ------------------------------------------------------------ restore
