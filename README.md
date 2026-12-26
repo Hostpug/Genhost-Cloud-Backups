@@ -225,7 +225,7 @@ Uploaded file names:
 Retention deletes only the files this job uploaded (they are recorded per job), so backups the customer put in the same folder by hand are never deleted.
 
 ### Notification e-mails
-Sent from the account's contact address setting through the local sendmail, as "Backup Notifications"
+Sent to the account's contact e-mail through the local sendmail, from "Backup Notifications"
 <`notify_from`, or cpanel@ the server's hostname>. They carry no brand or product name, so they suit any
 host or reseller: subject "Backup completed: Nightly" (or "Restore failed: …", "Copy to home folder
 completed: …"), then the account, time and details.
