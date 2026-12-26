@@ -796,6 +796,21 @@
             dismiss);
     }
 
+    /** What the badges and buttons on the Restore tab mean. */
+    function restoreLegend() {
+        function item(mark, title, text) {
+            return el('li', {}, el('span', { class: 'gcb-legend-mark' }, mark), el('span', {}, el('strong', { text: title }), ' ' + text));
+        }
+        return el('div', { class: 'gcb-legend' },
+            el('h3', { text: 'Good to know' }),
+            el('ul', {},
+                item(el('span', { class: 'gcb-chip gcb-chip-inc' }, 'Incremental'), 'Incremental backup.', 'Holds only the files changed since the previous backup. Restoring it uses the last full backup plus every set of changes up to that point, so you still get all your files.'),
+                item(el('span', { class: 'gcb-chip gcb-chip-lock gcb-chip-icon' }, icon('lock')), 'Locked backup.', 'Kept until you unlock it, even when older backups are removed under the job\u2019s retention setting. Locking a backup also keeps the full backup it depends on.'),
+                item(el('span', { class: 'gcb-legend-btn' }, icon('restore')), 'Restore.', 'Puts files, a folder or a database back into your account. You choose what to restore and where before anything is changed.'),
+                item(el('span', { class: 'gcb-legend-btn' }, icon('download')), 'Copy to home folder.', 'Places the backup archive in the gryphon-backup-restores folder of your home directory, so you can download it. It counts towards your disk space.'),
+                item(el('span', { class: 'gcb-legend-btn' }, icon('note')), 'Note.', 'Adds a short label to a backup, such as \u201cBefore theme update\u201d, to find it later.')));
+    }
+
     function renderRestore() {
         var wrap = el('div', { class: 'gcb-stack' });
         if (!S.destinations.length) {
@@ -820,6 +835,7 @@
         }
         wrap.appendChild(el('div', { class: 'gcb-toolbar' }, picker, el('span', { class: 'gcb-grow' }), refresh));
         wrap.appendChild(body);
+        wrap.appendChild(restoreLegend());
         var busyRestore = !!(S.restore && S.restore.state);
 
         function draw(data, loading) {
@@ -838,8 +854,8 @@
                         return el('tr', { class: f.locked ? 'gcb-locked' : null },
                             el('td', {},
                                 el('div', { class: 'gcb-cell-head' }, el('strong', { class: 'gcb-cell-title', title: f.name, text: f.type_text.replace(/ \(changes #\d+\)$/, '') }),
-                                    f.incremental ? el('span', { class: 'gcb-chip gcb-chip-idle', title: 'Only the files changed since the previous backup' }, 'Incremental') : null,
-                                    f.locked ? el('span', { class: 'gcb-chip gcb-chip-lock', title: 'Kept when old backups are removed' }, icon('lock'), 'Locked') : null),
+                                    f.incremental ? el('span', { class: 'gcb-chip gcb-chip-inc', title: 'Only the files changed since the previous backup' }, 'Incremental') : null,
+                                    f.locked ? el('span', { class: 'gcb-chip gcb-chip-lock gcb-chip-icon', title: 'Locked: kept when old backups are removed', 'aria-label': 'Locked' }, icon('lock')) : null),
                                 f.note ? el('span', { class: 'gcb-file-note' }, icon('note'), el('span', { text: f.note })) : null),
                             el('td', { class: 'gcb-nowrap', text: f.time_text }),
                             el('td', { class: 'gcb-nowrap gcb-right', text: f.size_text || '\u2013' }),

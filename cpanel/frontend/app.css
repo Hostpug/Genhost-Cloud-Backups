@@ -139,6 +139,17 @@ button.gcb-badge:focus-visible { outline: 3px solid rgba(201, 48, 31, .25); outl
 .gcb-chip-idle { background: #eef0f3; color: #4b5563; }
 .gcb-chip-lock { background: #fff1d6; color: #7a4b00; }
 .gcb-chip-lock .gcb-ico { width: 11px; height: 11px; }
+.gcb-chip-inc { background: #e6f0fb; color: #1d5a9e; }
+.gcb-chip-icon { padding: 3px 6px; }
+.gcb-chip-icon .gcb-ico { width: 12px; height: 12px; }
+.gcb-legend { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--gcb-line); }
+.gcb .gcb-legend h3 { font-size: 13px !important; font-weight: 700 !important; margin: 0 0 8px !important; color: var(--gcb-ink-2); }
+.gcb-legend ul { list-style: none; margin: 0 !important; padding: 0 !important; display: grid; gap: 8px; }
+.gcb-legend li { display: flex; align-items: flex-start; gap: 10px; font-size: 12.5px; color: var(--gcb-muted); margin: 0; }
+.gcb-legend li strong { color: var(--gcb-ink-2); }
+.gcb-legend-mark { flex: none; width: 92px; display: flex; justify-content: flex-end; }
+.gcb-legend-btn { display: inline-flex; align-items: center; justify-content: center; width: 26px; height: 24px; border: 1px solid var(--gcb-line); border-radius: 4px; background: #fff; color: var(--gcb-ink-2); }
+.gcb-legend-btn .gcb-ico { width: 13px; height: 13px; }
 
 /* tables */
 .gcb-table-wrap { background: #fff; border: 1px solid var(--gcb-border); border-radius: 4px; overflow-x: auto; }

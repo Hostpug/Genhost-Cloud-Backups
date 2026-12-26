@@ -229,7 +229,8 @@ Tabs in the style of cPanel's own pages, with six sections: **Overview** (health
 jobs**, **Storage**, **Restore**, **Activity log** and **Exclusions**. The Activity log shows the last 30
 days (older entries are dropped automatically), can be filtered (backups, restores, problems) and
 cleared; clearing it never touches backups. A finished restore shows a notice on the Restore tab until
-the customer dismisses it, for 24 hours at most; the Activity log keeps the entry.
+the customer dismisses it, for 24 hours at most; the Activity log keeps the entry. A "Good to know" legend
+under the restore list explains the Incremental badge, the lock and each button.
 
 The Storage tab shows each storage's **disk usage** the way hosting panels do: "5.00 GB / 15.00 GB"
 with a bar and the free space, for Google Drive and OneDrive (their APIs report the account's space;
