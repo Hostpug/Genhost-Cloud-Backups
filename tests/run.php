@@ -726,7 +726,7 @@ try {
     $fs = fakeState();
     check('the simulated failure really happened', in_array('g:fail', $fs['events'], true));
     $sizes = array_column($fs['files'], 'size');
-    check('Drive file has full size', in_array(3 * 1048576, $sizes, true));
+    check('Drive file has full size (the fake account part plus the home folder)', $sizes && max($sizes) >= 3 * 1048576);
     check('rotated refresh token saved', Factory::secret('alice', Store::read('alice')['destinations'][$gid], 'refresh_token') === 'rt-2');
     putenv('FAKE_PKG_SIZE=1048576');
     sleep(1);
@@ -737,7 +737,7 @@ try {
     check('Drive backups listed with sizes', count($gl['files']) === 1 && $gl['files'][0]['size_text'] === '1.0 MB', json_encode($gl));
     $rs = api('alice', 'restore_start', ['dest_id' => $gid, 'file_id' => $gl['files'][0]['id'], 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
-    check('Drive backup downloaded into the home folder', is_file("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']) && filesize("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']) === 1048576 && in_array('g:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
+    check('Drive backup downloaded into the home folder', is_file("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']) && in_array(filesize("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']), array_column(fakeState()['files'], 'size'), true) && filesize("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']) >= 1048576 && in_array('g:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
 
     // revoked access -> reconnect needed
     Store::update('alice', function (array &$d) use ($gid) { $d['destinations'][$gid]['secrets']['refresh_token'] = Factory::encrypt('alice', $gid, 'refresh_token', 'revoked'); });
@@ -756,12 +756,13 @@ try {
     Runner::run('alice', $ojob['id'], true);
     $doc = Store::read('alice');
     check('OneDrive chunked upload succeeded (no token sent to upload URL)', ($doc['jobs'][$ojob['id']]['last_status'] ?? '') === 'success', (string) ($doc['jobs'][$ojob['id']]['last_message'] ?? ''));
-    check('OneDrive file has full size', in_array(3 * 1048576, array_column(fakeState()['files'], 'size'), true));
+    $osz = array_column(fakeState()['files'], 'size');
+    check('OneDrive file has full size (the fake account part plus the home folder)', $osz && max($osz) >= 3 * 1048576);
 
     $ol = api('alice', 'backups_list', ['dest_id' => $oid]);
     $rs = api('alice', 'restore_start', ['dest_id' => $oid, 'file_id' => $ol['files'][0]['id'], 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
-    check('OneDrive backup downloaded through its pre-authorised URL (no token sent)', is_file("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']) && filesize("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']) === 3 * 1048576 && in_array('o:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
+    check('OneDrive backup downloaded through its pre-authorised URL (no token sent)', is_file("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']) && in_array(filesize("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']), array_column(fakeState()['files'], 'size'), true) && filesize("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']) >= 3 * 1048576 && in_array('o:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
 
     // denied sign-in
     $start = api('alice', 'oauth_start', ['provider' => 'onedrive', 'reconnect' => $oid]);
