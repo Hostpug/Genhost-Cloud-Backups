@@ -68,8 +68,13 @@ final class Factory
                     return;
                 }
                 foreach ($settings as $k => $v) {
-                    if (in_array($k, ['folder_id'], true)) {
+                    if ($k === 'folder_id') {
                         $doc['destinations'][$destId]['settings'][$k] = $v;
+                    } elseif ($k === 'quota' && is_array($v)) {
+                        // Only numbers are kept (used / total space as the service reported it).
+                        $doc['destinations'][$destId]['settings']['quota'] = [
+                            'used' => max(0, (int) ($v['used'] ?? 0)), 'total' => max(0, (int) ($v['total'] ?? 0)), 'checked' => (int) ($v['checked'] ?? time()),
+                        ];
                     }
                 }
                 if ($newRefresh !== null) {

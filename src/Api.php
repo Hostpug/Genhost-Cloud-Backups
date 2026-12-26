@@ -79,7 +79,7 @@ final class Api
         $doc = Store::read($user);
         $dests = [];
         foreach ($doc['destinations'] as $d) {
-            $dests[] = self::destView($user, $d);
+            $dests[] = self::destView($user, $d, $doc);
         }
         $jobs = [];
         foreach ($doc['jobs'] as $j) {
@@ -187,7 +187,7 @@ final class Api
         return $ts > 0 ? date('d M Y, H:i', $ts) : '';
     }
 
-    private static function destView(string $user, array $d): array
+    private static function destView(string $user, array $d, ?array $doc = null): array
     {
         $s = is_array($d['settings'] ?? null) ? $d['settings'] : [];
         $v = [
@@ -197,6 +197,28 @@ final class Api
             'status' => $d['status'] ?? 'ok',
             'created_text' => self::when((int) ($d['created'] ?? 0)),
         ];
+        // Space: this account's backups in the storage (from the Restore list) and, for Google Drive and
+        // OneDrive, the whole account's used / total space as the service last reported it.
+        $doc ??= Store::read($user);
+        $files = $doc['catalog'][$d['id']]['files'] ?? null;
+        if (is_array($files)) {
+            $bytes = 0;
+            foreach ($files as $f) {
+                $bytes += is_int($f['size'] ?? null) ? $f['size'] : 0;
+            }
+            $v['backups_count'] = count($files);
+            $v['backups_size_text'] = Runner::human($bytes);
+        }
+        $q = $s['quota'] ?? null;
+        if (is_array($q) && is_int($q['used'] ?? null)) {
+            $total = (int) ($q['total'] ?? 0);
+            $v['quota'] = [
+                'used_text' => Runner::human((int) $q['used']),
+                'total_text' => $total > 0 ? Runner::human($total) : '',
+                'percent' => $total > 0 ? min(100, (int) round($q['used'] * 100 / $total)) : null,
+                'checked_text' => self::when((int) ($q['checked'] ?? 0)),
+            ];
+        }
         try {
             switch ($d['type']) {
                 case 's3':

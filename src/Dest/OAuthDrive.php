@@ -26,6 +26,22 @@ abstract class OAuthDrive implements Destination
 
     abstract protected function provider(): string;
 
+    /** @return array{used:int,total:int}|null the account's storage space (total 0 = no fixed limit) */
+    abstract protected function fetchUsage(): ?array;
+
+    /** Remember the account's used / total space for the Storage tab. Best effort: never fails a backup or a test. */
+    public function refreshUsage(): void
+    {
+        try {
+            $q = $this->fetchUsage();
+        } catch (\Throwable $e) {
+            return;
+        }
+        if ($q !== null && $q['used'] >= 0 && $q['total'] >= 0) {
+            $this->persist(['quota' => ['used' => $q['used'], 'total' => $q['total'], 'checked' => time()]]);
+        }
+    }
+
     protected function persist(array $settings, ?string $refresh = null): void
     {
         $this->settings = array_merge($this->settings, $settings);

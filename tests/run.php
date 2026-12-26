@@ -1045,6 +1045,8 @@ try {
 
     $gl = api('alice', 'backups_list', ['dest_id' => $gid]);
     check('Drive backups listed with sizes', count($gl['files']) === 1 && $gl['files'][0]['size_text'] === '1.0 MB', json_encode($gl));
+    $gv = array_values(array_filter(api('alice', 'status')['destinations'], static fn ($d) => $d['id'] === $gid))[0] ?? [];
+    check('Google Drive: used / total space refreshed after a backup, and the size of this account\'s backups', ($gv['quota']['percent'] ?? null) === 33 && ($gv['quota']['total_text'] ?? '') === Runner::human(16106127360) && ($gv['backups_count'] ?? 0) === 1 && ($gv['backups_size_text'] ?? '') === '1.0 MB', json_encode([$gv['quota'] ?? null, $gv['backups_size_text'] ?? null]));
     $rs = api('alice', 'restore_start', ['dest_id' => $gid, 'file_id' => $gl['files'][0]['id'], 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
     check('Drive backup downloaded into the home folder', is_file("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']) && in_array(filesize("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']), array_column(fakeState()['files'], 'size'), true) && filesize("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']) >= 1048576 && in_array('g:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
@@ -1062,6 +1064,8 @@ try {
     check('OneDrive: the backup folder is created under the app folder (no "Invalid request")', strpos($done['message'], 'Connected to OneDrive') === 0 && strpos($done['message'], 'failed') === false && $done['ok'] === true, $done['message']);
     $oid = $done['destination']['id'];
     $again = api('alice', 'dest_test', ['id' => $oid]);
+    $ov = array_values(array_filter(api('alice', 'status')['destinations'], static fn ($d) => $d['id'] === $oid))[0] ?? [];
+    check('OneDrive: the account\'s used / total space is shown', ($ov['quota']['used_text'] ?? '') === Runner::human(214748364800) && ($ov['quota']['total_text'] ?? '') === Runner::human(1099511627776) && ($ov['quota']['percent'] ?? null) === 20, json_encode($ov['quota'] ?? null));
     check('OneDrive: testing again finds the existing folder (created only once)', !empty($again['ok']) && count(array_keys(fakeState()['events'], 'o:mkdir', true)) === 1, json_encode($again));
     check('new sign-in allowed while under the destination limit', !throws(fn () => api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'x', 'folder' => 'y'])));
     $ojob = api('alice', 'job_save', ['label' => 'To OneDrive', 'destination_id' => $oid, 'backup_type' => 'full', 'frequency' => 'monthly', 'monthday' => '15', 'hour' => '5', 'retention' => '1', 'notify' => 'never'])['job'];

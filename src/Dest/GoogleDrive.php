@@ -57,9 +57,21 @@ final class GoogleDrive extends OAuthDrive
         return $id;
     }
 
+    protected function fetchUsage(): ?array
+    {
+        $r = $this->api('GET', $this->base() . '/drive/v3/about?fields=storageQuota', null, [], 20);
+        $q = $r['json']['storageQuota'] ?? null;
+        if ($r['status'] !== 200 || !is_array($q) || !is_numeric($q['usage'] ?? null)) {
+            return null;
+        }
+        // No "limit" means an account without a fixed limit.
+        return ['used' => (int) $q['usage'], 'total' => is_numeric($q['limit'] ?? null) ? (int) $q['limit'] : 0];
+    }
+
     public function test(): string
     {
         $this->folderId();
+        $this->refreshUsage();
         return 'Connected to Google Drive. Backups go to the folder "' . ($this->settings['folder'] ?? 'Gryphon Backup') . '".';
     }
 

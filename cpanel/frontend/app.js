@@ -70,12 +70,12 @@
             else if (k === 'checked') { e.checked = !!v; }
             else { e.setAttribute(k, v === true ? '' : String(v)); }
         });
-        for (var i = 2; i < arguments.length; i++) {
-            var kid = arguments[i];
-            if (kid === null || kid === undefined || kid === false) { continue; }
-            if (Array.isArray(kid)) { kid.forEach(function (k) { if (k) { e.appendChild(typeof k === 'string' ? document.createTextNode(k) : k); } }); }
-            else { e.appendChild(typeof kid === 'string' ? document.createTextNode(kid) : kid); }
+        function add(kid) {
+            if (kid === null || kid === undefined || kid === false || kid === '') { return; }
+            if (Array.isArray(kid)) { kid.forEach(add); return; }  // lists may be nested
+            e.appendChild(typeof kid === 'string' ? document.createTextNode(kid) : kid);
         }
+        for (var i = 2; i < arguments.length; i++) { add(arguments[i]); }
         return e;
     }
 
@@ -588,8 +588,8 @@
         wrap.appendChild(el('div', { class: 'gcb-kpis' },
             kpi('Last successful backup', lastOk ? lastOk.started_text : 'None yet', lastOk ? lastOk.label : 'No completed backup in the last 30 days'),
             kpi('Next scheduled backup', next ? next.next_run_text : 'Not scheduled', next ? next.label : (S.jobs.length ? 'All backup jobs are paused' : 'No backup jobs yet')),
-            kpi('Storage destinations', String(S.destinations.length), broken ? broken + ' need' + (broken === 1 ? 's' : '') + ' attention' : 'All connected', broken ? 'bad' : 'ok'),
-            kpi('Active backup jobs', String(active), S.jobs.length + ' of ' + S.limits.max_jobs + ' jobs in use')));
+            kpi('Storage destinations', String(S.destinations.length), broken ? 'Needs attention: ' + broken : 'All connected', broken ? 'bad' : 'ok'),
+            kpi('Active backup jobs', String(active), 'Jobs in use: ' + S.jobs.length + ' of ' + S.limits.max_jobs)));
 
         var recent = S.history.slice(0, 3);
         wrap.appendChild(card('Recent activity', S.history.length ? btn('View full log', 'link', function () { go('activity'); }) : null,
@@ -672,12 +672,42 @@
 
     // ------------------------------------------------------------ storage
 
-    function destDetails(d) {
+    /** Labelled lines describing where a storage keeps the backups. */
+    function destLines(d) {
         var s = d.settings || {};
-        if (d.type === 's3') { return (s.endpoint || 'Amazon S3 (' + s.region + ')') + ' \u00b7 Bucket ' + s.bucket + (s.prefix ? '/' + s.prefix : '') + ' \u00b7 Key ' + (d.access_key_hint || ''); }
-        if (d.type === 'bunny') { return 'Zone ' + s.zone + ' \u00b7 ' + (d.region_text || s.host) + (s.folder ? ' \u00b7 Folder ' + s.folder : ''); }
-        if (d.type === 'ftp') { return (PROTO_NAMES[s.protocol] || s.protocol).split(' (')[0] + ' \u00b7 ' + s.username + '@' + s.host + ':' + s.port + (s.dir ? (s.dir.charAt(0) === '/' ? '' : '/~/') + s.dir : ''); }
-        return (d.account ? d.account + ' \u00b7 ' : '') + 'Folder \u201c' + (s.folder || '') + '\u201d';
+        if (d.type === 's3') {
+            return [['Service', s.endpoint || 'Amazon S3 (' + s.region + ')'], ['Bucket', s.bucket], ['Backup path', '/' + (s.prefix || '')], ['Access key', d.access_key_hint || '']];
+        }
+        if (d.type === 'bunny') {
+            return [['Storage zone', s.zone + ' (' + (d.region_text || s.host) + ')'], ['Backup path', '/' + (s.folder || '')]];
+        }
+        if (d.type === 'ftp') {
+            var dir = s.dir ? (s.dir.charAt(0) === '/' ? s.dir : '~/' + s.dir) : 'The folder you land in after logging in';
+            return [['Server', (PROTO_NAMES[s.protocol] || s.protocol).split(' (')[0] + ' \u00b7 ' + s.username + '@' + s.host + ':' + s.port], ['Backup path', dir]];
+        }
+        var lines = d.account ? [['Account', d.account]] : [];
+        lines.push(['Backup path', d.type === 'onedrive' ? 'Apps folder \u203a ' + (s.folder || '') : 'My Drive \u203a ' + (s.folder || '')]);
+        return lines;
+    }
+
+    function usageCell(d) {
+        var q = d.quota;
+        var kids = [];
+        if (q) {
+            kids.push(el('span', { class: 'gcb-usage-text', text: q.total_text ? q.used_text + ' of ' + q.total_text + ' used' : q.used_text + ' used' }));
+            if (q.percent !== null && q.percent !== undefined) {
+                var bar = el('span', { class: 'gcb-bar-fill' + (q.percent >= 90 ? ' gcb-bar-bad' : q.percent >= 75 ? ' gcb-bar-warn' : '') });
+                bar.style.width = Math.max(2, q.percent) + '%';
+                kids.push(el('span', { class: 'gcb-bar', role: 'img', 'aria-label': q.percent + '% used', title: q.percent + '% used' }, bar));
+            }
+        }
+        if (d.backups_size_text) {
+            kids.push(el('span', { class: q ? 'gcb-sub' : 'gcb-usage-text', text: 'Backups: ' + d.backups_size_text + ' (' + d.backups_count + ' file' + (d.backups_count === 1 ? '' : 's') + ')' }));
+        }
+        if (!q && d.type !== 'gdrive' && d.type !== 'onedrive') {
+            kids.push(el('span', { class: 'gcb-sub', text: 'No fixed space limit' }));
+        }
+        return kids.length ? kids : '\u2013';
     }
 
     function renderStorage() {
@@ -685,7 +715,7 @@
             return emptyState('No storage connected', 'Add a storage destination to receive your backups.', btn('Add storage', 'primary', chooseType));
         }
         return el('div', { class: 'gcb-table-wrap' }, el('table', { class: 'gcb-table gcb-mid' },
-            el('thead', {}, el('tr', {}, el('th', { text: 'Name' }), el('th', { text: 'Location' }), el('th', { text: 'Used by' }), el('th', { text: 'Status' }), el('th', { class: 'gcb-right', text: 'Actions' }))),
+            el('thead', {}, el('tr', {}, el('th', { text: 'Name' }), el('th', { text: 'Location' }), el('th', { text: 'Usage' }), el('th', { text: 'Used by' }), el('th', { text: 'Status' }), el('th', { class: 'gcb-right', text: 'Actions' }))),
             el('tbody', {}, S.destinations.map(function (d) {
                 var st = d.status === 'reconnect' ? chip('bad', 'Sign-in expired') : d.status === 'error' ? chip('bad', 'Problem') : chip('ok', 'Connected');
                 var oauth = d.type === 'gdrive' || d.type === 'onedrive';
@@ -693,10 +723,12 @@
                 var used = S.jobs.filter(function (j) { return j.destination_id === d.id; }).length;
                 return el('tr', {},
                     el('td', {}, el('div', { class: 'gcb-cell-dest' }, el('span', { class: 'gcb-icobox gcb-icobox-xs' }, icon(kind)),
-                        el('div', {}, el('strong', { class: 'gcb-cell-title', text: d.label }), el('span', { class: 'gcb-sub', text: KIND_NAMES[kind] })))),
-                    el('td', {}, el('span', { class: 'gcb-loc', text: destDetails(d) }),
-                        d.fingerprints && d.fingerprints.length ? el('span', { class: 'gcb-sub gcb-mono', text: 'Server key: ' + d.fingerprints[0] }) : null),
-                    el('td', { class: 'gcb-nowrap', text: used ? used + ' backup job' + (used === 1 ? '' : 's') : 'Not used' }),
+                        el('div', {}, el('strong', { class: 'gcb-cell-title', text: d.label }),
+                            d.label !== KIND_NAMES[kind] ? el('span', { class: 'gcb-sub', text: KIND_NAMES[kind] }) : null))),
+                    el('td', {}, el('dl', { class: 'gcb-dl' }, destLines(d).map(function (l) { return [el('dt', { text: l[0] }), el('dd', { text: l[1] })]; }),
+                        d.fingerprints && d.fingerprints.length ? [el('dt', { text: 'Server key' }), el('dd', { class: 'gcb-mono', text: d.fingerprints[0] })] : null)),
+                    el('td', { class: 'gcb-usage' }, usageCell(d)),
+                    el('td', { class: 'gcb-nowrap', text: used ? used + ' Backup job' + (used === 1 ? '' : 's') : 'Not used' }),
                     el('td', {}, st),
                     el('td', { class: 'gcb-right' }, el('div', { class: 'gcb-row-actions' },
                         btn('Test', '', function (e) { testDest(d, e.currentTarget); }, { title: 'Test the connection' }),

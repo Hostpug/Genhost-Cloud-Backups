@@ -287,6 +287,9 @@ if (strncmp($path, '/google/', 8) === 0) {
         state(function (&$s) use ($sid, $meta) { $s['sessions'][$sid] = ['name' => $meta['name'], 'parent' => $meta['parents'][0]]; });
         out(200, [], ["Location: $self/google/session/$sid"]);
     }
+    if ($method === 'GET' && $path === '/google/drive/v3/about') {
+        out(200, ['storageQuota' => ['limit' => '16106127360', 'usage' => '5368709120']]);
+    }
     if ($method === 'POST' && $path === '/google/drive/v3/files') {
         $meta = json_decode($body, true);
         $id = state(function (&$s) use ($meta) { $id = 'folder' . str_pad((string) (++$s['n']), 10, '0', STR_PAD_LEFT); $s['folders'][$id] = $meta['name']; return $id; });
@@ -387,6 +390,9 @@ if (strncmp($path, '/ms/', 4) === 0) {
     bearer();
     if (preg_match('#^/ms/me/drive/items/(\w+)/content$#', $path, $m) && $method === 'GET') {
         out(302, '', ["Location: $self/ms/download/" . $m[1]]);
+    }
+    if ($path === '/ms/me/drive' && $method === 'GET') {
+        out(200, ['quota' => ['total' => 1099511627776, 'used' => 214748364800]]);
     }
     if ($path === '/ms/me/drive/special/approot' && $method === 'GET') {
         out(200, ['id' => 'approot']);

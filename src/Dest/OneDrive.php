@@ -29,6 +29,16 @@ final class OneDrive extends OAuthDrive
         return Endpoints::url('ms_graph') . '/me/drive/special/approot:/' . $folder . ($file !== '' ? '/' . rawurlencode($file) : '') . ':';
     }
 
+    protected function fetchUsage(): ?array
+    {
+        $r = $this->api('GET', Endpoints::url('ms_graph') . '/me/drive?$select=quota', null, [], 20);
+        $q = $r['json']['quota'] ?? null;
+        if ($r['status'] !== 200 || !is_array($q) || !is_numeric($q['used'] ?? null)) {
+            return null;
+        }
+        return ['used' => (int) $q['used'], 'total' => is_numeric($q['total'] ?? null) ? (int) $q['total'] : 0];
+    }
+
     public function test(): string
     {
         $r = $this->api('GET', Endpoints::url('ms_graph') . '/me/drive/special/approot?$select=id');
@@ -56,6 +66,7 @@ final class OneDrive extends OAuthDrive
         } else {
             $this->fail($r, 'Checking the backup folder');
         }
+        $this->refreshUsage();
         return 'Connected to OneDrive. Backups go to Apps > (this app) > "' . $name . '".';
     }
 

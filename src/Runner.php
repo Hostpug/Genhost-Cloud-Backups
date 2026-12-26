@@ -200,6 +200,9 @@ final class Runner
             } catch (\Throwable $e) {
                 Log::warn("catalog after run $user/$jobId: " . $e->getMessage());
             }
+            if ($dest instanceof \Gryphon\Backup\Dest\OAuthDrive) {
+                $dest->refreshUsage();
+            }
             $status = 'success';
             $message = $seq > 0
                 ? "Uploaded the changes since the full backup of " . date('j M Y, H:i', $base) . ": $name (" . self::human($size) . ')'
