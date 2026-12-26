@@ -43,7 +43,7 @@ final class Net
             CURLOPT_FOLLOWLOCATION => false,
             CURLOPT_LOW_SPEED_LIMIT => 512,
             CURLOPT_LOW_SPEED_TIME => 180,
-            CURLOPT_USERAGENT => 'GenHost-CloudBackup/' . VERSION,
+            CURLOPT_USERAGENT => 'GryphonBackup/' . VERSION,
             CURLOPT_TCP_KEEPALIVE => 1,
         ];
         $tt = (int) getenv('GCB_TEST_TIMEOUT');

@@ -1,4 +1,4 @@
-/* GenHost Gryphon Backup: cPanel page script.
+/* Gryphon Backup: cPanel page script.
  * Security notes:
  *  - All text from the server is inserted with textContent (never innerHTML): no XSS.
  *    The only markup parsed here is the fixed SVG icons in ICONS below.
@@ -660,7 +660,7 @@
         var targetNew = el('input', { type: 'radio', name: 'target', value: 'new', checked: true });
         var targetOrig = el('input', { type: 'radio', name: 'target', value: 'original' });
         var where = hasFiles ? el('div', { class: 'gcb-field' }, el('span', { class: 'gcb-field-label', text: 'Where should the files go?' }),
-            el('label', { class: 'gcb-radio' }, targetNew, el('span', {}, el('strong', { text: 'Into a new folder' }), el('small', { text: 'Safe: nothing is replaced. Files go to ~/cloudbackup-restores/restore-\u2026' }))),
+            el('label', { class: 'gcb-radio' }, targetNew, el('span', {}, el('strong', { text: 'Into a new folder' }), el('small', { text: 'Safe: nothing is replaced. Files go to ~/gryphon-backup-restores/restore-\u2026' }))),
             el('label', { class: 'gcb-radio' }, targetOrig, el('span', {}, el('strong', { text: 'Back to their original place' }), el('small', { text: 'Current files with the same name are replaced by the backup copies.' })))) : null;
         var dbNote = hasDbs ? el('div', { class: 'gcb-alert gcb-alert-warn', text: 'Databases: the tables in the backup replace the current tables with the same name. A database that no longer exists is created again.' }) : null;
         var confirm = el('label', { class: 'gcb-check gcb-confirm' }, el('input', { type: 'checkbox', name: 'confirm' }), ' I understand that current files or databases may be replaced.');
@@ -696,8 +696,8 @@
 
     function copyToHome(d, f) {
         var what = f.incremental
-            ? 'This incremental backup needs ' + f.parts + ' files: the full backup of ' + f.base_text + ' and each set of changes up to this one. All of them will be saved in ~/cloudbackup-restores. They use disk space in your account; you can download them with File Manager.'
-            : f.name + (f.size_text ? ' (' + f.size_text + ')' : '') + ' will be saved in ~/cloudbackup-restores. It uses disk space in your account; you can download it with File Manager.';
+            ? 'This incremental backup needs ' + f.parts + ' files: the full backup of ' + f.base_text + ' and each set of changes up to this one. All of them will be saved in ~/gryphon-backup-restores. They use disk space in your account; you can download them with File Manager.'
+            : f.name + (f.size_text ? ' (' + f.size_text + ')' : '') + ' will be saved in ~/gryphon-backup-restores. It uses disk space in your account; you can download it with File Manager.';
         confirmBox('Copy this backup to your home folder?', what, 'Copy to home folder', 'primary', function () {
             return api('restore_start', { dest_id: d.id, file_id: f.id, mode: 'download' }).then(function (r) { toast(r.message); load(); });
         });

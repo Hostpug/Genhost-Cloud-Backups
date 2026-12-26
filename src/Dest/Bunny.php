@@ -93,7 +93,7 @@ final class Bunny implements Destination
 
     public function test(): string
     {
-        $name = '.genhost-cloudbackup-test-' . bin2hex(random_bytes(4));
+        $name = '.gryphon-backup-test-' . bin2hex(random_bytes(4));
         $r = Net::retry(fn () => $this->req('PUT', $name, 'ok', ['timeout' => 60], ['Checksum: ' . strtoupper(hash('sha256', 'ok'))]));
         if (!in_array($r['status'], [200, 201], true)) {
             $this->fail($r, 'Test upload');

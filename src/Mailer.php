@@ -20,7 +20,7 @@ final class Mailer
             }
             $word = $status === 'success' ? 'completed' : ($status === 'warning' ? 'completed with a warning' : 'FAILED');
             $subject = self::clean("[$brand] Backup $word: $label");
-            $body = "Hello,\n\nYour cloud backup \"" . self::clean($label) . "\" for the cPanel account $user $word.\n\n"
+            $body = "Hello,\n\nYour backup \"" . self::clean($label) . "\" for the cPanel account $user $word.\n\n"
                 . self::clean($message) . "\n\nTime: " . date('d M Y, H:i T') . "\n\n"
                 . "You can change these e-mails in cPanel > Gryphon Backup.\n\n-- \n$brand\n";
             $mail = "To: $to\nFrom: $brand <$from>\nSubject: $subject\nMIME-Version: 1.0\n"

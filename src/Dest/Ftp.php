@@ -228,7 +228,7 @@ final class Ftp implements Destination
 
     public function test(): string
     {
-        $name = '.genhost-cloudbackup-test-' . bin2hex(random_bytes(4));
+        $name = '.gryphon-backup-test-' . bin2hex(random_bytes(4));
         $fh = fopen('php://temp', 'w+b');
         fwrite($fh, 'ok');
         rewind($fh);

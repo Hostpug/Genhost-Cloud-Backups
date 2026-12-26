@@ -487,7 +487,7 @@ try {
     check('Bunny: the Restore tab lists the backup with its size', count($list) === 1 && $list[0]['type'] === 'full' && $list[0]['size_text'] !== '', json_encode($list));
     $rs = api('alice', 'restore_start', ['dest_id' => $bid, 'file_id' => $list[0]['id'], 'mode' => 'restore', 'files' => true, 'databases' => false, 'target' => 'new']);
     Restore::run('alice', $rs['id']);
-    $got = glob("$H/cloudbackup-restores/restore-*/public_html/index.php");
+    $got = glob("$H/gryphon-backup-restores/restore-*/public_html/index.php");
     check('Bunny: download and restore of that backup (two gzip parts read as one archive)', $got && file_get_contents(end($got)) === '<?php echo 1;', json_encode(Store::read('alice')['restore']));
     $cfg['mail_skip_bytes'] = 50000;
     file_put_contents("$T/etc/config.json", json_encode($cfg));
@@ -499,7 +499,7 @@ try {
         @unlink("$H/$f");
     }
     \GenHost\CloudBackup\Fs::rmTree("$H/mail");
-    \GenHost\CloudBackup\Fs::rmTree("$H/cloudbackup-restores");
+    \GenHost\CloudBackup\Fs::rmTree("$H/gryphon-backup-restores");
     } // GCB_SKIP_BUNNY
     putenv('FAKE_PKG_SIZE=1048576');
 
@@ -569,11 +569,11 @@ try {
     $byName = array_column($il['files'], null, 'name');
     check('Restore tab: parts are marked as changes with their part count', ($byName[$f1[0]]['incremental'] ?? false) === true && ($byName[$f1[0]]['parts'] ?? 0) === 2 && strpos($byName[$f1[0]]['type_text'], 'changes #1') !== false && ($byName[$f0[0]]['incremental'] ?? true) === false, json_encode($il['files']));
     // Restore part 1 into a new folder: exactly that state (b.txt deleted, a.txt v2).
-    \GenHost\CloudBackup\Fs::rmTree("$IH/cloudbackup-restores");
+    \GenHost\CloudBackup\Fs::rmTree("$IH/gryphon-backup-restores");
     $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f1[0]]['id'], 'mode' => 'restore', 'target' => 'new']);
     Restore::run('alice', $rs['id']);
     $rr = Store::read('alice')['restore'];
-    $dirs = glob("$IH/cloudbackup-restores/restore-*") ?: [];
+    $dirs = glob("$IH/gryphon-backup-restores/restore-*") ?: [];
     $rd = $dirs ? $dirs[0] : 'x';
     check('restore of a part into a new folder: full backup + changes applied', ($rr['status'] ?? '') === 'success' && strpos($rr['message'], '1 set of changes') !== false && @file_get_contents("$rd/public_html/inc/a.txt") === 'v2' && is_file("$rd/public_html/inc/c.txt") && is_file("$rd/public_html/index.php"), json_encode($rr));
     check('...and a file deleted before that day is not there (exact state)', !file_exists("$rd/public_html/inc/b.txt"));
@@ -587,13 +587,13 @@ try {
     check('restore of a part to the original place: files back as they were', @file_get_contents("$IH/public_html/inc/a.txt") === 'v2' && is_file("$IH/public_html/inc/c.txt"), json_encode(Store::read('alice')['restore']));
     check('...and newer files are left alone (nothing deleted)', is_file("$IH/public_html/inc/new.txt"));
     // Copy to home folder: every file of the chain.
-    \GenHost\CloudBackup\Fs::rmTree("$IH/cloudbackup-restores");
+    \GenHost\CloudBackup\Fs::rmTree("$IH/gryphon-backup-restores");
     $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f2[0]]['id'], 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
-    $copied = array_map('basename', glob("$IH/cloudbackup-restores/*.tar.gz") ?: []);
+    $copied = array_map('basename', glob("$IH/gryphon-backup-restores/*.tar.gz") ?: []);
     sort($copied);
     check('copy of a part: the full backup and every part up to it', $copied === array_values(array_merge($f0, $f1, $f2)), json_encode($copied));
-    \GenHost\CloudBackup\Fs::rmTree("$IH/cloudbackup-restores");
+    \GenHost\CloudBackup\Fs::rmTree("$IH/gryphon-backup-restores");
 
     // A missing part: restore refuses, and the next run starts a new full backup.
     unlink("$T/fake/s3/" . rawurlencode("inc/" . $f1[0]));
@@ -645,7 +645,7 @@ try {
     $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$g1[0]]['id'], 'mode' => 'restore', 'target' => 'new', 'files' => true, 'databases' => true, 'confirm' => true]);
     Restore::run('alice', $rs['id']);
     $rr = Store::read('alice')['restore'];
-    $dirs = glob("$IH/cloudbackup-restores/restore-*") ?: [];
+    $dirs = glob("$IH/gryphon-backup-restores/restore-*") ?: [];
     $rd = $dirs ? $dirs[0] : 'x';
     check('full account part restored: files from the chain, databases from the part', in_array($rr['status'] ?? '', ['success', 'warning'], true) && @file_get_contents("$rd/public_html/inc/a.txt") === 'v9' && is_file("$rd/public_html/index.php") && strpos((string) file_get_contents("$T/fake/mysql.log"), 'IMPORT alice_wp') !== false, json_encode($rr));
     $snapBefore = $snaps();
@@ -654,7 +654,7 @@ try {
     api('alice', 'job_delete', ['id' => $ij['id']]);
     api('alice', 'dest_delete', ['id' => $iid]);
     \GenHost\CloudBackup\Fs::rmTree("$IH/public_html/inc");
-    \GenHost\CloudBackup\Fs::rmTree("$IH/cloudbackup-restores");
+    \GenHost\CloudBackup\Fs::rmTree("$IH/gryphon-backup-restores");
     putenv('FAKE_PKG_SIZE=1048576');
 
     // --- Restore tab: the list comes from the storage itself
@@ -696,7 +696,7 @@ try {
     check('a second restore cannot start while one is waiting', stripos($err, 'already waiting') !== false, $err);
     Restore::run('alice', $rs['id']);
     $rd = Store::read('alice')['restore'];
-    $restored = glob("$T/home/alice/cloudbackup-restores/restore-*/public_html/index.html");
+    $restored = glob("$T/home/alice/gryphon-backup-restores/restore-*/public_html/index.html");
     check('full backup: website files restored into a new folder', $restored && file_get_contents($restored[0]) === '<h1>restored site</h1>', json_encode($rd));
     $mlog = (string) @file_get_contents("$T/fake/mysql.log");
     check('a temporary MySQL user is created over stdin, limited to the account\'s databases (with _ escaped)', (bool) preg_match("/CREATE USER 'gcbr_[0-9a-f]{16}'@'localhost'/", $mlog) && strpos($mlog, 'ON `alice\\_wp`.*') !== false && strpos($mlog, 'bob') === false, $mlog);
@@ -714,7 +714,7 @@ try {
     // --- copy to home folder, and home-folder restore to the original place
     $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
-    check('copy to home folder writes the backup file into ~/cloudbackup-restores', is_file("$T/home/alice/cloudbackup-restores/$fullName") && filesize("$T/home/alice/cloudbackup-restores/$fullName") === filesize("$T/build/full.tar.gz"), json_encode(Store::read('alice')['restore']));
+    check('copy to home folder writes the backup file into ~/gryphon-backup-restores', is_file("$T/home/alice/gryphon-backup-restores/$fullName") && filesize("$T/home/alice/gryphon-backup-restores/$fullName") === filesize("$T/build/full.tar.gz"), json_encode(Store::read('alice')['restore']));
     @mkdir("$T/build/hd/public_html", 0777, true);
     file_put_contents("$T/build/hd/public_html/home.txt", 'home restore');
     \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/hd.tar.gz", '-C', "$T/build/hd", '.']);
@@ -742,7 +742,7 @@ try {
     $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$nodbName", 'mode' => 'restore', 'files' => true, 'databases' => true, 'target' => 'new', 'confirm' => true]);
     Restore::run('alice', $rs['id']);
     $rd = Store::read('alice')['restore'];
-    check('full backup of an account without databases: a success, with a note instead of a problem', $rd['status'] === 'success' && strpos($rd['message'], 'contains no databases') !== false && strpos($rd['message'], 'Problems') === false && glob("$T/home/alice/cloudbackup-restores/restore-*/public_html/nodb.txt"), json_encode($rd));
+    check('full backup of an account without databases: a success, with a note instead of a problem', $rd['status'] === 'success' && strpos($rd['message'], 'contains no databases') !== false && strpos($rd['message'], 'Problems') === false && glob("$T/home/alice/gryphon-backup-restores/restore-*/public_html/nodb.txt"), json_encode($rd));
     unlink("$T/fake/s3/" . rawurlencode("site/$nodbName"));
     unlink("$T/fake/s3/" . rawurlencode("site/$hdName"));
     unlink("$T/fake/s3/" . rawurlencode("site/$fullName"));
@@ -891,7 +891,7 @@ try {
     check('Drive backups listed with sizes', count($gl['files']) === 1 && $gl['files'][0]['size_text'] === '1.0 MB', json_encode($gl));
     $rs = api('alice', 'restore_start', ['dest_id' => $gid, 'file_id' => $gl['files'][0]['id'], 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
-    check('Drive backup downloaded into the home folder', is_file("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']) && in_array(filesize("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']), array_column(fakeState()['files'], 'size'), true) && filesize("$T/home/alice/cloudbackup-restores/" . $gl['files'][0]['name']) >= 1048576 && in_array('g:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
+    check('Drive backup downloaded into the home folder', is_file("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']) && in_array(filesize("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']), array_column(fakeState()['files'], 'size'), true) && filesize("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']) >= 1048576 && in_array('g:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
 
     // revoked access -> reconnect needed
     Store::update('alice', function (array &$d) use ($gid) { $d['destinations'][$gid]['secrets']['refresh_token'] = Factory::encrypt('alice', $gid, 'refresh_token', 'revoked'); });
@@ -916,7 +916,7 @@ try {
     $ol = api('alice', 'backups_list', ['dest_id' => $oid]);
     $rs = api('alice', 'restore_start', ['dest_id' => $oid, 'file_id' => $ol['files'][0]['id'], 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
-    check('OneDrive backup downloaded through its pre-authorised URL (no token sent)', is_file("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']) && in_array(filesize("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']), array_column(fakeState()['files'], 'size'), true) && filesize("$T/home/alice/cloudbackup-restores/" . $ol['files'][0]['name']) >= 3 * 1048576 && in_array('o:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
+    check('OneDrive backup downloaded through its pre-authorised URL (no token sent)', is_file("$T/home/alice/gryphon-backup-restores/" . $ol['files'][0]['name']) && in_array(filesize("$T/home/alice/gryphon-backup-restores/" . $ol['files'][0]['name']), array_column(fakeState()['files'], 'size'), true) && filesize("$T/home/alice/gryphon-backup-restores/" . $ol['files'][0]['name']) >= 3 * 1048576 && in_array('o:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
 
     // denied sign-in
     $start = api('alice', 'oauth_start', ['provider' => 'onedrive', 'reconnect' => $oid]);

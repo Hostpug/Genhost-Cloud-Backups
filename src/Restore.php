@@ -21,7 +21,7 @@ use GenHost\CloudBackup\Dest\Destination;
 final class Restore
 {
     public const TARGETS = ['new', 'original'];
-    public const RESTORE_DIR = 'cloudbackup-restores';
+    public const RESTORE_DIR = 'gryphon-backup-restores';
 
     public static function isRunning(string $user): bool
     {
@@ -125,7 +125,7 @@ final class Restore
                     @unlink($archive);
                 }
                 $message = count($chain) === 1 ? $copied[0]
-                    : 'Copied the ' . count($chain) . ' files of this incremental backup (the full backup first, then each set of changes) into cloudbackup-restores in your home folder. Extract them in that order.';
+                    : 'Copied the ' . count($chain) . ' files of this incremental backup (the full backup first, then each set of changes) into gryphon-backup-restores in your home folder. Extract them in that order.';
                 $status = 'success';
             } elseif (count($chain) === 1) {
                 $archive = self::fetch($dest, $file, $work);
@@ -258,7 +258,7 @@ final class Restore
     }
 
     /**
-     * The folder files are restored into: the home folder, or a new folder in cloudbackup-restores.
+     * The folder files are restored into: the home folder, or a new folder in gryphon-backup-restores.
      * @return array{dir:string,where:string}|null
      */
     private static function targetDir(string $user, string $target): ?array
@@ -275,7 +275,7 @@ final class Restore
         return ['dir' => $into, 'where' => substr($into, strlen($home) + 1)];
     }
 
-    /** Copy the downloaded archive into ~/cloudbackup-restores/ as the customer. */
+    /** Copy the downloaded archive into ~/gryphon-backup-restores/ as the customer. */
     private static function copyToHome(string $user, string $archive, string $name): string
     {
         $dir = self::userDir($user);
@@ -292,7 +292,7 @@ final class Restore
         return 'Copied ' . $name . ' to ' . substr($target, strlen(Sys::homedir($user)) + 1) . ' in your home folder.';
     }
 
-    /** ~/cloudbackup-restores, created by the customer. */
+    /** ~/gryphon-backup-restores, created by the customer. */
     private static function userDir(string $user): string
     {
         $dir = Sys::homedir($user) . '/' . self::RESTORE_DIR;

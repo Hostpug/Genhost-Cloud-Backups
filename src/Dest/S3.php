@@ -163,7 +163,7 @@ final class S3 implements Destination
 
     public function test(): string
     {
-        $name = '.genhost-cloudbackup-test-' . bin2hex(random_bytes(4));
+        $name = '.gryphon-backup-test-' . bin2hex(random_bytes(4));
         $r = Net::retry(fn () => $this->req('PUT', $this->objectKey($name), [], 'ok', [], 60));
         if ($r['status'] !== 200) {
             $this->fail($r, 'Test upload');

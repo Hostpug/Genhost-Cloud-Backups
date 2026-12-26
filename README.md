@@ -186,8 +186,8 @@ disaster) indexes the backups already in it; the save message says how many were
 For each backup the customer can:
 - **Restore**: full account → website files/e-mail (home folder) and/or MySQL databases; home-folder
   backup → files; database backup → databases. Files go into a new folder
-  (`~/cloudbackup-restores/restore-YYYYMMDD-HHMMSS`, default) or back to their original place.
-- **Copy to home folder**: puts the archive in `~/cloudbackup-restores/` (counts against their quota).
+  (`~/gryphon-backup-restores/restore-YYYYMMDD-HHMMSS`, default) or back to their original place.
+- **Copy to home folder**: puts the archive in `~/gryphon-backup-restores/` (counts against their quota).
 - **Lock / Unlock**: a locked backup is never deleted by a job's retention and does not count towards
   "keep the last N". All backups start unlocked; only the customer locks them.
 - **Note**: one line of plain text (300 characters) shown under the backup.
