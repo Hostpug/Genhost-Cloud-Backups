@@ -18,7 +18,7 @@ final class Cron
         }
         try {
             $now = time();
-            // Ask the license service every 5 minutes (here, so the cPanel page rarely has to wait for it).
+            // Also here (license-tick asks every minute), so a stopped tick never leaves an old answer.
             try {
                 License::status();
             } catch (\Throwable $e) {

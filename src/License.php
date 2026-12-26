@@ -9,7 +9,7 @@ namespace Gryphon\Backup;
  * kept in /etc/gryphon-backup/license.json (root, 0600). Every later request to the service is signed
  * with that secret.
  *
- * The status is asked again every 5 minutes (cron does it, so the cPanel page rarely waits for it). The
+ * The status is asked again every minute (a light cron line does it, so the cPanel page rarely waits). The
  * service answers from its own record, which WHMCS updates at once through a hook (suspend, unsuspend,
  * terminate, reissue) and which it re-checks with WHMCS every hour.
  * While it is not Active, everything stops: no backups, restores or storage changes. If the service
@@ -20,8 +20,8 @@ namespace Gryphon\Backup;
  */
 final class License
 {
-    private const RECHECK = 300;     // cron runs every 5 minutes, so the status is at most ~10 minutes old
-    private const RETRY = 300;
+    private const RECHECK = 60;      // a light cron line asks every minute (engine.php license-tick)
+    private const RETRY = 60;
     private const GRACE = 7 * 86400;
     private const STATUSES = ['Active', 'Suspended', 'Expired', 'Invalid', 'Missing', 'Unverified'];
 
@@ -130,7 +130,7 @@ final class License
             'X-GCB-Server: ' . $c['server_id'],
             'X-GCB-Time: ' . $ts,
             'X-GCB-Signature: ' . $sig,
-        ], $body, ['timeout' => 30, 'max_body' => 262144, 'ipv4' => true]);
+        ], $body, ['timeout' => $action === 'status' ? 10 : 30, 'max_body' => 262144, 'ipv4' => true]);
         $j = json_decode($r['body'], true);
         if (!is_array($j)) {
             if ($r['status'] >= 500 || $r['status'] === 429 || $r['status'] === 0) {

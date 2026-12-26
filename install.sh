@@ -134,6 +134,8 @@ SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 HOME=/root
 */5 * * * * root $PHP $APP_DIR/bin/engine.php cron >/dev/null 2>&1
+# License status (one small request; a suspension or unsuspension counts within a minute).
+* * * * * root $PHP $APP_DIR/bin/engine.php license-tick >/dev/null 2>&1
 CRONEOF
 chmod 0644 "$CRON.tmp"
 mv -f "$CRON.tmp" "$CRON"

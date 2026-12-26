@@ -34,7 +34,7 @@ One small **license and sign-in service** (a few PHP files on one https site,
 
 - **License.** Each server activates a license key once (the installer asks for it). The service checks
   the key with the WHMCS Licensing Addon for the server's IP and gives the server its own id and secret
-  (`/etc/gryphon-backup/license.json`, root, 0600). Servers ask the service every 5 minutes; the service
+  (`/etc/gryphon-backup/license.json`, root, 0600). Servers ask the service every minute (a light cron line); the service
   hears about suspensions, terminations and reissues from a WHMCS hook at once, and asks WHMCS itself every
   hour. While the license is not Active (Suspended, Expired/Cancelled/Terminated, Invalid), **everything
   stops**: no backups, restores, downloads or storage changes (also checked during a running backup before
@@ -94,7 +94,7 @@ $PHP /usr/local/gryphon-backup/bin/engine.php license          # activate again 
 ```
 
 Moving a license to another server: click **Reissue** on the license in WHMCS, then activate it on the
-new server. With the hook, the old server is retired at once and stops within 5 minutes. (Without the hook,
+new server. With the hook, the old server is retired at once and stops within a minute. (Without the hook,
 reissue right before activating: the hourly check would otherwise lock the license to the old IP again.)
 
 **Back up `/etc/gryphon-backup/master.key` somewhere off the server.** Without it, saved logins
@@ -115,7 +115,7 @@ Uninstall: `bash uninstall.sh` (keeps data) or `bash uninstall.sh --purge` (eras
 3. Each order gets a license key.
 4. Copy `whmcs/gryphon_license_hook.php` to `<whmcs>/includes/hooks/` and set `GRYPHON_NOTIFY_SECRET` in it to
    the Licensing Secret Key (optionally `GRYPHON_PRODUCT_IDS` to the product id). Then suspending,
-   unsuspending, terminating or reissuing a license counts on the server within about 5 minutes (Google
+   unsuspending, terminating or reissuing a license counts on the server within a minute (Google
    Drive / OneDrive at once). Without the hook it takes up to an hour. Changes made only on the Licensing
    Addon's own license page do not fire the hook; the hourly check catches those.
 
@@ -272,7 +272,7 @@ How it stays safe (the archive is untrusted: the customer controls the storage):
 php tests/run.php
 ```
 
-334 checks: encryption and tamper detection, validation, the SSRF guard, AWS SigV4 against Amazon's
+335 checks: encryption and tamper detection, validation, the SSRF guard, AWS SigV4 against Amazon's
 published test vectors, schedules, log redaction, and end-to-end runs against a local fake S3 (signature
 checked, multipart), Google Drive (resumable, with a simulated mid-upload failure), OneDrive (upload
 session, no token on upload URL) and the real license and sign-in service against a fake WHMCS (activation, unsigned WHMCS answers,

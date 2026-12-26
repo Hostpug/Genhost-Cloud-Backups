@@ -65,8 +65,17 @@ final class Engine
                 return self::license();
             case 'license-status':
                 return self::licenseStatus();
+            case 'license-tick':
+                // Every minute from cron: ask the license service when the last answer is a minute old.
+                try {
+                    License::status();
+                } catch (\Throwable $e) {
+                    Log::internal($e, 'license-tick');
+                    return 1;
+                }
+                return 0;
         }
-        fwrite(STDERR, "Usage: engine.php api USER | run USER JOB [manual] | restore USER ID | worker N | cron | init | check | license | license-status\n");
+        fwrite(STDERR, "Usage: engine.php api USER | run USER JOB [manual] | restore USER ID | worker N | cron | init | check | license | license-status | license-tick\n");
         return 2;
     }
 

@@ -1106,9 +1106,13 @@ try {
     check('hook: suspension counts at once on the service', ($n['json']['status'] ?? '') === 'Suspended' && relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'status'])['json']['active'] === false, json_encode($n));
     check('hook: Google Drive / OneDrive tokens refused at once', relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'refresh', 'provider' => 'gdrive', 'refresh_token' => 'rt-2'])['status'] === 403);
     $cache = json_decode((string) file_get_contents("$T/data/license-status.json"), true);
-    file_put_contents("$T/data/license-status.json", json_encode(['checked' => time() - 301] + $cache));
+    file_put_contents("$T/data/license-status.json", json_encode(['checked' => time() - 61] + $cache));
     License::reset();
-    check('the server sees it at its next 5-minute check (no forced check)', License::status()['active'] === false);
+    check('the server sees it at its next 1-minute check (no forced check)', License::status()['active'] === false);
+    ob_start();
+    $tick = Engine::main(['engine.php', 'license-tick']);
+    ob_end_clean();
+    check('license-tick runs', $tick === 0);
     check('hook: other products\' keys are ignored', ($notify('OTHER-PRODUCT-KEY', 'suspend')['json']['known'] ?? null) === false);
     file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active']));
     check('hook: unsuspension counts at once', ($notify('GB-TEST-ACTIVE-1', 'unsuspend')['json']['status'] ?? '') === 'Active' && License::status(true)['active'] === true);

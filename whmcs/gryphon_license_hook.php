@@ -74,7 +74,7 @@ function gryphon_license_notify(int $serviceId, string $event): void
         $j = json_decode((string) $resp, true);
         $status = is_array($j) ? (string) preg_replace('/[^A-Za-z]/', '', (string) ($j['status'] ?? '')) : '';
         logActivity('Gryphon Backup: license service notified about service #' . $serviceId . ' (' . $event . ')'
-            . (is_array($j) && empty($j['known']) ? ': the license is not activated on any server.' : ': license status is now ' . ($status !== '' ? $status : 'unknown') . '. Servers follow within 5 minutes.'));
+            . (is_array($j) && empty($j['known']) ? ': the license is not activated on any server.' : ': license status is now ' . ($status !== '' ? $status : 'unknown') . '. Servers follow within a minute.'));
     } catch (\Throwable $e) {
         logActivity('Gryphon Backup: license notify for service #' . $serviceId . ' failed: ' . $e->getMessage());
     }
