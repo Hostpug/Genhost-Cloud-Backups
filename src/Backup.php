@@ -18,24 +18,38 @@ namespace Gryphon\Backup;
  * Exclude), and the mailbox contents when they are larger than mail_skip_bytes.
  *
  * Incremental jobs (full and homedir): the home folder part uses GNU tar's change list
- * (--listed-incremental). The list lives in the customer's own ~/.backup-snapshots and is only
- * ever touched by commands running AS THE CUSTOMER, so root never reads a file they control.
- * Each run copies the previous list to a new file first; the job only moves on to the new list
- * once the upload worked, so a failed run never makes the next one skip changes. If the
- * previous list is missing or unreadable, the run quietly becomes a new full backup.
+ * (--listed-incremental). The lists live in a ROOT-owned folder next to the staging folder
+ * (mode 0711: the customer can open a file there by name but cannot list, add, rename or replace
+ * anything), each file owned by its customer, because tar runs as the customer and rewrites it.
+ * So the customer cannot point a list at another file with a symlink. Root only ever copies or
+ * removes these files inside that folder. Each run starts from a copy of the previous list; the
+ * job only moves on to the new list once the upload worked, so a failed run never makes the next
+ * one skip changes. If the previous list is missing, the run quietly becomes a new full backup.
  */
 final class Backup
 {
     public const TYPES = ['full', 'homedir', 'databases'];
     public const LABELS = ['full' => 'Full account', 'homedir' => 'Website files (home folder)', 'databases' => 'MySQL databases'];
     public const INCREMENTAL_TYPES = ['full', 'homedir'];
-    /** Folder in the customer's home for the change lists of incremental jobs. Never backed up. */
-    public const SNAP_DIR = '.backup-snapshots';
+    /** Largest change list that is carried over (a bigger one means a new full backup). */
+    private const SNAP_MAX = 1073741824;
 
-    /** Where a job's change list for one chain step lives (job id, full backup time, part no.). */
+    /** Root-owned folder (0711) holding the change lists of incremental jobs. */
+    public static function snapDir(): string
+    {
+        return Config::stagingDir() . '-snaps';
+    }
+
+    /** Where a job's change list for one chain step lives (account, job id, full backup time, part no.). */
     public static function snapPath(string $user, string $jobId, int $base, int $seq): string
     {
-        return Sys::homedir($user) . '/' . self::SNAP_DIR . '/' . Validate::id($jobId, 'job') . '-' . date('Ymd-His', $base) . '-' . $seq . '.snar';
+        return self::snapDir() . '/' . Validate::username($user) . '-' . Validate::id($jobId, 'job') . '-' . date('Ymd-His', $base) . '-' . $seq . '.snar';
+    }
+
+    /** Is $path one of this account's change lists in the snapshot folder? (Older versions kept them elsewhere.) */
+    private static function ownSnap(string $user, string $path): bool
+    {
+        return dirname($path) === self::snapDir() && (bool) preg_match('/^' . preg_quote($user, '/') . '-[a-f0-9]{16}-\d{8}-\d{6}-\d{1,3}\.snar$/D', basename($path));
     }
 
     /**
@@ -65,36 +79,55 @@ final class Backup
     }
 
     /**
-     * Get the change list for this run ready, as the customer. True when it starts from the
-     * previous list (an incremental run), false when it starts empty (a full backup).
+     * Get the change list for this run ready. True when it starts from the previous list (an
+     * incremental run), false when it starts empty (a full backup).
      */
     private static function prepareSnapshot(string $user, string $next, ?string $prev): bool
     {
-        $r = Sys::asUser($user, array_merge(Sys::cmd('mkdir'), ['-p', '-m', '700', dirname($next)]));
-        if ($r['code'] !== 0) {
-            Log::warn("snapshot folder for $user: " . substr($r['err'], -300));
-            throw new UserError('The folder ~/' . self::SNAP_DIR . ' could not be created in your home folder. Please check that your account has free disk space.');
+        if (!self::ownSnap($user, $next)) {
+            throw new \LogicException('Bad change list path.');
         }
-        Sys::asUser($user, array_merge(Sys::cmd('rm'), ['-f', $next]));
-        if ($prev === null) {
-            return false;
+        Fs::ensureDir(self::snapDir(), 0711);
+        if (file_exists($next) || is_link($next)) {
+            unlink($next);
         }
-        $r = Sys::asUser($user, array_merge(Sys::cmd('dd'), ['if=' . $prev, 'of=' . $next, 'bs=1M', 'status=none']));
-        if ($r['code'] === 0) {
-            return true;
+        $copied = false;
+        // 'x': never opens an existing file or a link.
+        $out = fopen($next, 'xb');
+        try {
+            if ($prev !== null && self::ownSnap($user, $prev) && is_file($prev) && !is_link($prev) && filesize($prev) <= self::SNAP_MAX) {
+                $in = fopen($prev, 'rb');
+                $copied = stream_copy_to_stream($in, $out, self::SNAP_MAX) !== false;
+                fclose($in);
+            }
+        } finally {
+            fclose($out);
         }
-        Log::info("previous change list for $user not usable, making a full backup: " . substr($r['err'], -200));
-        Sys::asUser($user, array_merge(Sys::cmd('rm'), ['-f', $next]));
-        return false;
+        if (!$copied) {
+            $h = fopen($next, 'r+b');
+            ftruncate($h, 0);
+            fclose($h);
+        }
+        chmod($next, 0600);
+        if (Sys::isRoot() && !chown($next, $user)) {
+            throw new \RuntimeException("Could not hand the change list to $user.");
+        }
+        return $copied;
     }
 
-    /** Remove a change list, as the customer. */
+    /** Remove a change list. */
     public static function dropSnapshot(string $user, string $path): void
     {
-        try {
-            Sys::asUser($user, array_merge(Sys::cmd('rm'), ['-f', $path]));
-        } catch (\Throwable $e) {
-            Log::warn("drop snapshot $user: " . $e->getMessage());
+        if (self::ownSnap($user, $path) && (is_file($path) || is_link($path))) {
+            @unlink($path);
+        }
+    }
+
+    /** Remove every change list of an account (it was terminated). */
+    public static function dropAllSnapshots(string $user): void
+    {
+        foreach (glob(self::snapDir() . '/' . Validate::username($user) . '-*.snar') ?: [] as $f) {
+            self::dropSnapshot($user, $f);
         }
     }
 
@@ -165,7 +198,7 @@ final class Backup
         $argv = array_merge(Sys::cmd('tar'), [
             '--create', '--gzip', '--file=-',
             '--ignore-failed-read', '--warning=no-file-changed', '--warning=no-file-removed', '--warning=no-file-ignored',
-        ], $inc, $exclude, ['--exclude=./' . self::SNAP_DIR], $transform, ['--directory=' . $home, '.']);
+        ], $inc, $exclude, $transform, ['--directory=' . $home, '.']);
         $before = $append ? (int) filesize($out) : 0;
         $r = Sys::asUser($user, $argv, null, null, $out, $append);
         clearstatcache();

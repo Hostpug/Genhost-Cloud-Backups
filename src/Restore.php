@@ -13,9 +13,10 @@ use Gryphon\Backup\Dest\Destination;
  *   members to a file it chooses (tar -O). Root never extracts it onto the disk.
  * - Files are extracted by tar running AS THE CUSTOMER (runuser), so they can only land where
  *   the account may write, within its disk quota.
- * - SQL is imported by the mysql client running AS THE CUSTOMER, logged in as a temporary MySQL
- *   user that only has rights on the databases cPanel lists for this account. The temporary user
- *   is created and removed by root over stdin (its password never appears in a process list).
+ * - SQL is sent statement by statement to the MySQL server (SqlImport, never the mysql client, which
+ *   would also run commands written in the file), logged in as a temporary MySQL user that only has
+ *   rights on the databases cPanel lists for this account. The temporary user is created and
+ *   removed by root over stdin (its password never appears in a process list).
  * - "Copy to home folder" writes the file AS THE CUSTOMER too.
  */
 final class Restore
@@ -172,7 +173,23 @@ final class Restore
     {
         $archive = $work . '/archive' . (substr($file['name'], -3) === '.gz' ? '.tar.gz' : '.tar');
         @unlink($archive);
-        $dest->download($file['id'], $archive);
+        // Never more than the listed size (plus a margin), and never into the server's reserve space.
+        $size = (int) ($file['size'] ?? 0);
+        $free = @disk_free_space($work);
+        $room = $free === false ? 0 : (int) $free - Config::int('min_free_bytes');
+        if ($free !== false && $room <= 0) {
+            throw new UserError('The server does not have enough free space to restore this backup right now. Our team has been notified.');
+        }
+        $limit = $size > 0 ? $size + max(intdiv($size, 50), 16777216) : 0;
+        if ($free !== false) {
+            $limit = $limit > 0 ? min($limit, $room) : $room;
+        }
+        Net::limitDownloads($limit);
+        try {
+            $dest->download($file['id'], $archive);
+        } finally {
+            Net::limitDownloads(0);
+        }
         clearstatcache();
         if (!is_file($archive) || filesize($archive) === 0) {
             throw new UserError('The backup file ' . $file['name'] . ' downloaded empty.');
@@ -259,48 +276,55 @@ final class Restore
 
     /**
      * The folder files are restored into: the home folder, or a new folder in gryphon-backup-restores.
+     * Always a real path (no symlinks); restoreFiles only extracts after checking it is that folder.
      * @return array{dir:string,where:string}|null
      */
     private static function targetDir(string $user, string $target): ?array
     {
-        $home = Sys::homedir($user);
+        $home = Sys::realHome($user);
         if ($target === 'original') {
             return ['dir' => $home, 'where' => 'your home folder (original locations)'];
         }
-        $into = self::userDir($user) . '/restore-' . date('Ymd-His');
-        $r = Sys::asUser($user, array_merge(Sys::cmd('mkdir'), ['-p', $into]));
+        $base = self::userDir($user);
+        $name = 'restore-' . date('Ymd-His');
+        if (file_exists($base . '/' . $name) || is_link($base . '/' . $name)) {
+            $name .= '-' . bin2hex(random_bytes(2));
+        }
+        $r = Sys::asUserIn($user, $base, array_merge(Sys::cmd('mkdir'), [$name]));
         if ($r['code'] !== 0) {
             return null;
         }
-        return ['dir' => $into, 'where' => substr($into, strlen($home) + 1)];
+        return ['dir' => $base . '/' . $name, 'where' => self::RESTORE_DIR . '/' . $name];
     }
 
     /** Copy the downloaded archive into ~/gryphon-backup-restores/ as the customer. */
     private static function copyToHome(string $user, string $archive, string $name): string
     {
-        $dir = self::userDir($user);
-        $target = $dir . '/' . $name;
-        if (file_exists($target)) {
-            $target = $dir . '/' . date('Ymd-His') . '-' . $name;
+        if (!preg_match('/^[A-Za-z0-9][A-Za-z0-9._-]{0,200}$/D', $name)) {
+            throw new UserError('Invalid file name.');
         }
-        $r = Sys::asUser($user, array_merge(Sys::cmd('dd'), ['of=' . $target, 'bs=1M', 'status=none']), null, $archive);
+        $dir = self::userDir($user);
+        if (file_exists($dir . '/' . $name) || is_link($dir . '/' . $name)) {
+            $name = date('Ymd-His') . '-' . $name;
+        }
+        // Inside the checked folder; excl + nofollow: never through an existing file or link.
+        $r = Sys::asUserIn($user, $dir, array_merge(Sys::cmd('dd'), ['of=./' . $name, 'bs=1M', 'status=none', 'conv=excl', 'oflag=nofollow']), null, $archive);
         if ($r['code'] !== 0) {
             Log::warn("restore copy for $user failed: " . substr($r['err'], -500));
-            Sys::asUser($user, array_merge(Sys::cmd('rm'), ['-f', $target]));
             throw new UserError('The file could not be copied into your home folder. Please check that your account has enough free disk space.');
         }
-        return 'Copied ' . $name . ' to ' . substr($target, strlen(Sys::homedir($user)) + 1) . ' in your home folder.';
+        return 'Copied ' . $name . ' to ' . self::RESTORE_DIR . '/' . $name . ' in your home folder.';
     }
 
-    /** ~/gryphon-backup-restores, created by the customer. */
+    /** ~/gryphon-backup-restores (a real folder, created by the customer); returns its real path. */
     private static function userDir(string $user): string
     {
-        $dir = Sys::homedir($user) . '/' . self::RESTORE_DIR;
-        $r = Sys::asUser($user, array_merge(Sys::cmd('mkdir'), ['-p', $dir]));
+        $home = Sys::realHome($user);
+        $r = Sys::asUserIn($user, $home, array_merge(Sys::cmd('mkdir'), ['-p', self::RESTORE_DIR]));
         if ($r['code'] !== 0) {
             throw new UserError('Could not create the folder ' . self::RESTORE_DIR . ' in your home folder.');
         }
-        return $dir;
+        return $home . '/' . self::RESTORE_DIR;
     }
 
     /**
@@ -447,7 +471,7 @@ final class Restore
             }
             $z = substr($files['nested'], -3) === '.gz';
         }
-        $argv = array_merge(Sys::cmd('tar'), [$z ? '-xzf' : '-xf', '-', '-C', $into, '--no-same-owner']);
+        $argv = array_merge(Sys::cmd('tar'), [$z ? '-xzf' : '-xf', '-', '-C', '.', '--no-same-owner']);
         if (self::gnuTar()) {
             // Leave folders that already exist as they are (permissions, dates). Some, like LiteSpeed's
             // lscache, are managed by the web server and the account may not change them.
@@ -462,7 +486,8 @@ final class Restore
             $argv[] = '--strip-components=' . $files['strip'];
             $argv[] = $files['member'];
         }
-        $r = Sys::asUser($user, $argv, null, $source);
+        // Runs inside $into only after checking it is that real folder (see Sys::asUserIn).
+        $r = Sys::asUserIn($user, $into, $argv, null, $source);
         if ($source !== $archive) {
             @unlink($source);
         }
@@ -562,11 +587,9 @@ final class Restore
             return [$done, $failed, $notes];
         }
 
-        $home = Sys::homedir($user);
         $tmpUser = 'gcbr_' . bin2hex(random_bytes(8));
         $password = rtrim(strtr(base64_encode(random_bytes(24)), '+/', 'Aa'), '=') . '-9z';
         Log::addSecret($password);
-        $priv = null;
         $grants = '';
         foreach (array_keys($targets) as $db) {
             // In GRANT, "_" and "%" are wildcards: escape them so the grant covers exactly this database.
@@ -574,28 +597,13 @@ final class Restore
         }
         try {
             self::rootSql("CREATE USER '$tmpUser'@'localhost' IDENTIFIED BY '$password';\n" . $grants);
-            $r = Sys::asUser($user, array_merge(Sys::cmd('mktemp'), ['-d', $home . '/.gcb-restore-XXXXXXXX']));
-            $priv = trim($r['out']);
-            if ($r['code'] !== 0 || !preg_match('#^' . preg_quote($home, '#') . '/\.gcb-restore-[A-Za-z0-9]{8}$#D', $priv)) {
-                $priv = null;
-                throw new UserError('Could not prepare a private folder for the database restore.');
-            }
-            $cnf = $priv . '/my.cnf';
-            $r = Sys::asUser($user, array_merge(Sys::cmd('dd'), ['of=' . $cnf, 'status=none']), "[client]\nuser=$tmpUser\npassword=$password\nhost=localhost\n");
-            if ($r['code'] !== 0) {
-                throw new UserError('Could not prepare the database login.');
-            }
             foreach ($targets as $db => $member) {
                 $file = $work . '/db.sql';
                 try {
                     self::extractSql($archive, $gz, $member, $file);
-                    $r = Sys::asUser($user, array_merge(Sys::cmd('mysql'), ['--defaults-extra-file=' . $cnf, '--local-infile=0', '--default-character-set=utf8mb4', $db]), null, $file);
-                    if ($r['code'] !== 0) {
-                        $err = trim(substr(Log::redact($r['err']), -300));
-                        $failed[$db] = 'MySQL reported an error' . ($err !== '' ? ': ' . $err : '');
-                    } else {
-                        $done[] = $db;
-                    }
+                    // Plain SQL over a connection limited to this account's databases (never the mysql client).
+                    SqlImport::import($file, $db, $tmpUser, $password);
+                    $done[] = $db;
                 } catch (UserError $e) {
                     $failed[$db] = $e->getMessage();
                 } finally {
@@ -603,9 +611,6 @@ final class Restore
                 }
             }
         } finally {
-            if ($priv !== null) {
-                Sys::asUser($user, array_merge(Sys::cmd('rm'), ['-rf', $priv]));
-            }
             try {
                 self::rootSql("DROP USER IF EXISTS '$tmpUser'@'localhost';\n");
             } catch (\Throwable $e) {

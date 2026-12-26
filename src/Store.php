@@ -30,6 +30,12 @@ final class Store
             throw new \RuntimeException("Settings file for $user is damaged.");
         }
         $doc += self::blank();
+        // Settings of a terminated account must never pass to a new account with the same name.
+        $stamp = Sys::accountStamp($user);
+        if ($stamp !== '' && is_string($doc['owner'] ?? null) && $doc['owner'] !== $stamp) {
+            Log::warn("Settings of an earlier account named $user were ignored: this is a different account.");
+            return self::blank();
+        }
         if (!is_array($doc['restore'])) {
             $doc['restore'] = null;
         }
@@ -53,6 +59,10 @@ final class Store
         try {
             $doc = self::read($user);
             $ret = $fn($doc);
+            $stamp = Sys::accountStamp($user);
+            if ($stamp !== '') {
+                $doc['owner'] = $stamp;
+            }
             Fs::writeAtomic(self::file($user), json_encode($doc, JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
             return $ret;
         } finally {

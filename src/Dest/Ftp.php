@@ -177,6 +177,7 @@ final class Ftp implements Destination
                 @unlink($f);
             }
         }
+        Net::checkLimit();
         return $res;
     }
 

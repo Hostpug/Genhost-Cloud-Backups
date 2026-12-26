@@ -102,6 +102,7 @@ final class Engine
         }
         @chmod($cfg, 0600);
         Fs::ensureDir(Config::stagingDir());
+        Fs::ensureDir(Backup::snapDir(), 0711);
         return 0;
     }
 
@@ -122,6 +123,7 @@ final class Engine
             echo "OpenSSL has no AES-256-GCM.\n";
             $ok = false;
         }
+        echo 'Database restore: ' . (extension_loaded('mysqli') ? 'yes' : 'no (the PHP mysqli extension is missing)') . "\n";
         if (extension_loaded('curl')) {
             echo 'SFTP support: ' . (\Gryphon\Backup\Dest\Ftp::sftpAvailable() ? 'yes' : 'no (curl has no SFTP, or ssh-keyscan is missing)') . "\n";
         }

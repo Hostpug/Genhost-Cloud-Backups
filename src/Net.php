@@ -14,6 +14,27 @@ namespace Gryphon\Backup;
 final class Net
 {
     private static ?array $localIps = null;
+    private static int $downloadLimit = 0;
+    private static bool $limitHit = false;
+
+    /**
+     * Stop any download larger than $bytes (0 = no limit). A storage the customer runs could
+     * otherwise send endless data and fill the server's disk.
+     */
+    public static function limitDownloads(int $bytes): void
+    {
+        self::$downloadLimit = max(0, $bytes);
+        self::$limitHit = false;
+    }
+
+    /** Throws when the last transfer was stopped by limitDownloads(). */
+    public static function checkLimit(): void
+    {
+        if (self::$limitHit) {
+            self::$limitHit = false;
+            throw new UserError('The storage sent more data than the size of the backup it listed, so the download was stopped to protect the server.');
+        }
+    }
 
     /** Test mode is only honoured when not running as root, so it can never weaken a live server. */
     public static function testMode(): bool
@@ -55,6 +76,16 @@ final class Net
         if ($ca !== null) {
             $o[CURLOPT_CAINFO] = $ca;
         }
+        if (self::$downloadLimit > 0) {
+            $o[CURLOPT_NOPROGRESS] = false;
+            $o[CURLOPT_XFERINFOFUNCTION] = static function ($ch, $dlTotal, $dlNow): int {
+                if ($dlNow > self::$downloadLimit) {
+                    self::$limitHit = true;
+                    return 1;
+                }
+                return 0;
+            };
+        }
         return $o;
     }
 
@@ -85,6 +116,7 @@ final class Net
         $buf = '';
         $max = $opt['max_body'] ?? 16 * 1048576;
         $sink = $opt['sink'] ?? null;
+        $sunk = 0;
         $ch = curl_init($url);
         curl_setopt_array($ch, self::baseOptions() + [
             CURLOPT_CUSTOMREQUEST => $method,
@@ -101,10 +133,15 @@ final class Net
                 }
                 return strlen($line);
             },
-            CURLOPT_WRITEFUNCTION => static function ($ch, string $data) use (&$buf, $max, $sink): int {
+            CURLOPT_WRITEFUNCTION => static function ($ch, string $data) use (&$buf, $max, $sink, &$sunk): int {
                 if ($sink !== null) {
                     $code = (int) curl_getinfo($ch, CURLINFO_RESPONSE_CODE);
                     if ($code >= 200 && $code < 300) {
+                        $sunk += strlen($data);
+                        if (self::$downloadLimit > 0 && $sunk > self::$downloadLimit) {
+                            self::$limitHit = true;
+                            return 0;
+                        }
                         $n = fwrite($sink, $data);
                         return $n === false ? 0 : $n;
                     }
@@ -138,6 +175,7 @@ final class Net
         if ($ok === false) {
             $err = curl_error($ch);
             curl_close($ch);
+            self::checkLimit();
             $host = (string) parse_url($url, PHP_URL_HOST);
             throw new NetError("Could not connect to $host: " . Log::redact($err));
         }

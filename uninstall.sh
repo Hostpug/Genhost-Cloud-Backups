@@ -27,7 +27,7 @@ rm -rf /usr/local/gryphon-backup
 if [ "${1:-}" = "--purge" ]; then
     STAGING=$(grep -o '"staging_dir": *"[^"]*"' /etc/gryphon-backup/config.json 2>/dev/null | sed 's/.*"\([^"]*\)"$/\1/' || true)
     rm -rf /var/cpanel/gryphon-backup /etc/gryphon-backup
-    case "$STAGING" in /home/.gryphon-backup|/*gryphon-backup*) rm -rf "$STAGING" ;; esac
+    case "$STAGING" in /home/.gryphon-backup|/*gryphon-backup*) rm -rf "$STAGING" "$STAGING-snaps" ;; esac
     echo "Removed, including all saved logins and the encryption key."
 else
     echo "Removed. Settings and saved logins are kept in /var/cpanel/gryphon-backup and /etc/gryphon-backup."

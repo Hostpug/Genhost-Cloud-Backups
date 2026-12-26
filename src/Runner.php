@@ -116,7 +116,8 @@ final class Runner
 
             $staging = Config::stagingDir();
             Fs::ensureDir($staging);
-            $need = max(Config::int('min_free_bytes'), $job['backup_type'] === 'databases' ? 0 : (int) (Sys::diskUsedBytes($user) * 1.1));
+            // The server always keeps min_free_bytes free for the websites: the backup must fit above that.
+            $need = Config::int('min_free_bytes') + ($job['backup_type'] === 'databases' ? 0 : (int) (Sys::diskUsedBytes($user) * 1.1));
             $free = @disk_free_space($staging);
             if ($free !== false && $free < $need) {
                 Log::error("Not enough staging space for $user: need $need, free $free");

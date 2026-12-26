@@ -39,7 +39,10 @@ while every cPanel server has its own hostname.
 |---|---|
 | Saved passwords, keys, tokens | AES-256-GCM, random nonce per value, key derived (HKDF) from a root-only master key stored in `/etc`, apart from the data. Each value is bound to account + destination + field, so a copied ciphertext does not decrypt anywhere else. |
 | Customers reading secrets | Settings live in a root-only folder, not the home directory. A hacked website running as the user cannot read them. The API never returns a secret (write-only fields; S3 shows `****ABCD`). |
-| One customer reaching another's data | The account name comes from cPanel's AdminBin layer (`get_caller_username`), never from the request. |
+| One customer reaching another's data | The account name comes from cPanel's AdminBin layer (`get_caller_username`), never from the request. Saved settings are tied to the account's cPanel creation time (`STARTDATE`): a new account that re-uses a terminated account's username starts empty and never sees the old storages. |
+| Restored files and symlinks | Restores write only inside folders checked from inside a shell running as the customer (`cd -P`, then `pwd -P` must equal the real path), so a customer cannot redirect a restore folder to another place with a symlink. Copies use `dd conv=excl oflag=nofollow`. |
+| Untrusted SQL dumps | Never fed to the `mysql` client (it would run `\!`/`system`, `source` and `tee` written in the file). The dump is split into statements by the engine and each is sent as plain SQL over a connection with `LOAD DATA LOCAL` switched off, as a temporary MySQL user limited to the account's databases. |
+| A storage that sends endless data | Restore downloads stop at the listed size (+2%, at least 16 MB) and never go into the `min_free_bytes` reserve, so a customer's own server cannot fill the disk. |
 | Google/Microsoft passwords | Never seen. OAuth 2.0 code flow with **PKCE** on the provider's own page. The relay only holds the one-time code (15 min max, single use, HMAC-checked state); the code is useless without the verifier and client secret, which stay on the server. |
 | Google Drive access | `drive.file` scope: the app sees only the files and folder it created. OneDrive: `Files.ReadWrite.AppFolder` (its own app folder only). |
 | SSRF via customer-typed hosts | S3 endpoints and FTP hosts are resolved and refused if any address is private, loopback, link-local, reserved, CGNAT, IPv4-mapped/NAT64 to those, or one of this server's own IPs. The checked IP is pinned (`CURLOPT_RESOLVE`), so DNS rebinding cannot switch it. FTP PASV addresses are ignored. HTTPS only; redirects never followed. |
@@ -129,10 +132,12 @@ Other settings (defaults in `src/Config.php`): `brand` (name in notification e-m
 - Names tell the chain apart from the storage alone (also after re-adding the storage elsewhere):
   `incr-full|homedir-USER-<full backup time>-<part 001..099>-<time>.tar.gz`. They never match
   cPanel's `backup-*.tar.gz`, so a part is not mistaken for a complete account backup.
-- The change list lives in the customer's own `~/.backup-snapshots/` (never backed up) and is only
-  touched by commands running as the customer: root never reads a file the customer controls. Each run
-  works on a copy; the job only moves on to it after the upload worked. A missing or damaged list just
-  makes the next run a full backup.
+- The change list lives in a root-owned folder next to the staging folder (`<staging_dir>-snaps`,
+  mode 0711, default `/home/.gryphon-backup-snaps`). Each file is owned by its customer because `tar`
+  runs as the customer and rewrites it, but the customer cannot list, add, rename or replace anything
+  there, so it can never be pointed at another file. Each run works on a copy; the job only moves on to
+  it after the upload worked. A missing list just makes the next run a full backup. (The folder must
+  stay reachable for customers: keep `staging_dir` under a path like `/home`.)
 - Restore of a part: the full backup, then every part up to the chosen one, one file at a time (staging
   space = the largest part). Into a new folder the result is exactly that day's state (files deleted
   before it are removed again); into the original place files are only written, never deleted.
@@ -205,9 +210,15 @@ How it stays safe (the archive is untrusted: the customer controls the storage):
 - Files are extracted by `tar` running **as the customer** (`runuser`), so only where the account may write.
 - Databases: only names cPanel lists for the account (a missing one is re-created through UAPI
   `Mysql::create_database`, which enforces the prefix). Root creates a temporary MySQL user over stdin
-  (no password in the process list) with rights on exactly those databases (`_`/`%` escaped), the
-  `mysql` client runs **as the customer** with `--local-infile=0`, and the user is dropped afterwards.
-  `DEFINER=` clauses are removed from dumps so triggers/views import without SUPER.
+  (no password in the process list) with rights on exactly those databases (`_`/`%` escaped). The
+  engine splits the dump into statements (quotes, comments and `DELIMITER` respected) and sends each as
+  plain SQL through PHP's mysqli with `LOAD DATA LOCAL` off: never the `mysql` client, whose own
+  commands (`\!`, `system`, `source`, `tee`) could otherwise be hidden in a dump. The user is dropped
+  afterwards. `DEFINER=` clauses are removed so triggers/views import without SUPER. Known limitation:
+  those objects are then owned by the temporary user, which is removed, so triggers, views and stored
+  routines from a restored dump must be re-created (the same happens with cPanel's phpMyAdmin import).
+  Tables and data are not affected. Needs a PHP with mysqli; the installer
+  picks one and `engine.php check` says "Database restore: yes".
 - E-mail accounts, DNS zones and cPanel settings are not restored here: use `restorepkg` (below).
 
 ### Restoring by hand (admins)

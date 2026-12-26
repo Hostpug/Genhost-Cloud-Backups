@@ -151,6 +151,7 @@ final class Cron
         }
         if ($now - $since > 7 * 86400) {
             Store::remove($user);
+            Backup::dropAllSnapshots($user);
             Queue::forgetUser($user);
             unset($missing[$user]);
             Log::info("Removed the settings of $user: the cPanel account has been gone for 7 days.");

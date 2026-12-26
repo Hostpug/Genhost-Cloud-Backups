@@ -79,6 +79,8 @@ final class Sys
                 return [self::which(['/usr/bin/ssh-keygen', '/bin/ssh-keygen'])];
             case 'sendmail':
                 return [self::which(['/usr/sbin/sendmail', '/usr/lib/sendmail']), '-t', '-i'];
+            case 'sh':
+                return ['/bin/sh'];
             case 'setsid':
                 return [self::which(['/usr/bin/setsid', '/bin/setsid']), '-f'];
         }
@@ -205,6 +207,43 @@ final class Sys
     }
 
     /**
+     * Like asUser, but the command runs INSIDE $dir, and only if $dir really is that folder: the
+     * customer could have replaced a folder in their home with a symlink to somewhere else.
+     * "cd -P" then "pwd -P" gives the real place the shell is in; if that is not exactly $dir
+     * (a real path, no symlinks) nothing runs. Once inside, swapping names cannot move the
+     * command elsewhere. Commands must then use paths relative to the current folder.
+     * @param list<string> $argv
+     * @return array{code:int,out:string,err:string}
+     */
+    public static function asUserIn(string $user, string $dir, array $argv, ?string $stdin = null, ?string $stdinFile = null, ?string $stdoutFile = null): array
+    {
+        // $1 = the folder, the rest = the command. Nothing is put into the script text itself.
+        $script = Net::testMode()
+            ? 'cd -- "$1" || exit 97; shift; exec "$@"'
+            : 'cd -P -- "$1" 2>/dev/null || exit 97; [ "$(pwd -P)" = "$1" ] || exit 98; shift; exec "$@"';
+        $r = self::asUser($user, array_merge(self::cmd('sh'), ['-c', $script, 'gcb-in', $dir], $argv), $stdin, $stdinFile, $stdoutFile);
+        if ($r['code'] === 97 || $r['code'] === 98) {
+            Log::warn("refused to work in $dir for $user: " . ($r['code'] === 98 ? 'it is not a real folder (symlink)' : 'cannot enter it'));
+            throw new UserError('The folder ' . basename($dir) . ' in your home folder is not a normal folder (for example a link to another place), so nothing was written there. Remove or rename it and try again.');
+        }
+        return $r;
+    }
+
+    /** The home folder's real path (symlinks in the path resolved by root; customers cannot change it). */
+    public static function realHome(string $user): string
+    {
+        $home = self::homedir($user);
+        if (Net::testMode()) {
+            return $home;
+        }
+        $real = realpath($home);
+        if ($real === false || !is_dir($real) || !preg_match('#^/[A-Za-z0-9._/-]+$#D', $real)) {
+            throw new UserError('Could not find the home directory of this account.');
+        }
+        return $real;
+    }
+
+    /**
      * Call cPanel's UAPI as the account (cPanel itself checks ownership and naming rules).
      * Never pass secrets here: arguments are visible in the process list.
      */
@@ -261,6 +300,28 @@ final class Sys
         }
         $f = Paths::sysroot() . '/var/cpanel/users/' . $user;
         return is_file($f) && !is_link($f);
+    }
+
+    /**
+     * What makes this account THIS account: cPanel's creation time (STARTDATE), which a new
+     * account with a re-used username does not share. '' when the account does not exist.
+     */
+    public static function accountStamp(string $user): string
+    {
+        if (!self::userExists($user)) {
+            return '';
+        }
+        $raw = Fs::read(Paths::sysroot() . '/var/cpanel/users/' . $user);
+        if ($raw !== null && preg_match('/^STARTDATE=(\d{1,12})\s*$/mD', $raw, $m)) {
+            return 's' . $m[1];
+        }
+        if (function_exists('posix_getpwnam') && Paths::sysroot() === '') {
+            $pw = posix_getpwnam($user);
+            if (is_array($pw)) {
+                return 'u' . $pw['uid'];
+            }
+        }
+        return '';
     }
 
     public static function suspended(string $user): bool

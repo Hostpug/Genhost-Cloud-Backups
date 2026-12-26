@@ -35,16 +35,21 @@ done
 
 # --- Pick a PHP 8 with what the engine needs -------------------------------------------
 PHP=""
-for cand in /usr/local/cpanel/3rdparty/bin/php /opt/cpanel/ea-php83/root/usr/bin/php \
-            /opt/cpanel/ea-php82/root/usr/bin/php /opt/cpanel/ea-php81/root/usr/bin/php; do
-    [ -x "$cand" ] || continue
-    if "$cand" -r 'exit(PHP_VERSION_ID >= 80000 && extension_loaded("curl") && extension_loaded("openssl") && extension_loaded("json") && in_array("aes-256-gcm", openssl_get_cipher_methods(), true) ? 0 : 1);' 2>/dev/null; then
-        PHP="$cand"
-        break
-    fi
+NEED='PHP_VERSION_ID >= 80000 && extension_loaded("curl") && extension_loaded("openssl") && extension_loaded("json") && in_array("aes-256-gcm", openssl_get_cipher_methods(), true)'
+# First choice: one that also has mysqli (database restores send SQL through it, never the mysql client).
+for want in ' && extension_loaded("mysqli")' ''; do
+    for cand in /usr/local/cpanel/3rdparty/bin/php /opt/cpanel/ea-php83/root/usr/bin/php \
+                /opt/cpanel/ea-php82/root/usr/bin/php /opt/cpanel/ea-php81/root/usr/bin/php; do
+        [ -x "$cand" ] || continue
+        if "$cand" -r "exit($NEED$want ? 0 : 1);" 2>/dev/null; then
+            PHP="$cand"
+            break 2
+        fi
+    done
 done
 [ -n "$PHP" ] || die "No PHP 8 with the curl and openssl extensions was found (tried cPanel's PHP and ea-php81..83)."
 echo "Using PHP: $PHP ($("$PHP" -r 'echo PHP_VERSION;'))"
+"$PHP" -r 'exit(extension_loaded("mysqli") ? 0 : 1);' || warn "No PHP with the mysqli extension was found: customers cannot restore databases until one is installed (e.g. ea-php83-php-mysqlnd)."
 
 # setsid -f (util-linux 2.31+) starts "Run now" backups in the background.
 setsid --help 2>&1 | grep -q -- '--fork' || die "setsid does not support --fork (util-linux too old)."

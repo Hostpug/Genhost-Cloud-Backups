@@ -25,7 +25,7 @@ $T = str_replace('\\', '/', sys_get_temp_dir()) . '/gcb-test-' . bin2hex(random_
 foreach (['data', 'etc', 'staging', 'fake', 'relaydata', 'sys/var/cpanel/users', 'sys/var/cpanel/suspended', 'sys/etc', 'home/alice', 'build'] as $d) {
     mkdir("$T/$d", 0700, true);
 }
-foreach (['alice', 'bob', 'carol', 'failuser'] as $u) {
+foreach (['alice', 'bob', 'carol', 'failuser', 'dave'] as $u) {
     file_put_contents("$T/sys/var/cpanel/users/$u", "USER=$u\nCONTACTEMAIL=$u@example.com\n");
 }
 file_put_contents("$T/sys/etc/passwd", "alice:x:1001:1001::/home/alice:/bin/bash\n");
@@ -60,6 +60,7 @@ $env = [
     'GCB_CMD_MKTEMP' => json_encode([$PHP, $fakes, 'mktemp']),
     'GCB_CMD_DD' => json_encode([$PHP, $fakes, 'dd']),
     'GCB_CMD_RM' => json_encode([$PHP, $fakes, 'rm']),
+    'GCB_CMD_SH' => json_encode([$GNU . '/sh.exe']),
     'FAKE_HOME_MAP' => "$T/home",
     'GCB_EP_GOOGLE_AUTH' => 'https://accounts.example/auth',
     'GCB_EP_GOOGLE_TOKEN' => "http://127.0.0.1:$portCloud/token",
@@ -68,6 +69,7 @@ $env = [
     'GCB_EP_MS_TOKEN' => "http://127.0.0.1:$portCloud/token",
     'GCB_EP_MS_GRAPH' => "http://127.0.0.1:$portCloud/ms",
     'FAKE_DATA' => "$T/fake",
+    'GCB_FAKE_SQL' => "$T/fake/mysql.log",
     'FAKE_MAIL' => "$T/mail.txt",
     'FAKE_FAIL_ONCE' => '1',
     'GCB_TEST_CHUNK' => '1048576', // php -S on Windows stalls on large request bodies (even 4 MB at times)
@@ -153,6 +155,31 @@ function fakeState(): array
 Crypto::generateKeyFile();
 
 echo "Unit tests\n";
+
+// --- SQL dumps are split here and sent as plain SQL (never through the mysql client)
+$splitSql = static function (string $sql): array {
+    $fh = fopen('php://memory', 'w+b');
+    fwrite($fh, $sql);
+    rewind($fh);
+    $out = [];
+    \Gryphon\Backup\SqlImport::split($fh, static function (string $s) use (&$out): void { $out[] = $s; });
+    fclose($fh);
+    return $out;
+};
+$st = $splitSql("-- comment; with semicolon\nCREATE TABLE t (a text);\nINSERT INTO t VALUES ('a;b'),('it''s'),('x\\';y'),(\"q;\");\n/*!40101 SET NAMES utf8mb4 */;\n# hash; comment\nSELECT `we;ird` FROM t;\n");
+check('SQL split: quotes, escapes and comments keep their semicolons', count($st) === 4 && $st[1] === "INSERT INTO t VALUES ('a;b'),('it''s'),('x\\';y'),(\"q;\")" && $st[2] === '/*!40101 SET NAMES utf8mb4 */' && strpos($st[3], '`we;ird`') !== false, json_encode($st));
+$st = $splitSql("DELIMITER ;;\nCREATE TRIGGER t1 BEFORE INSERT ON t FOR EACH ROW BEGIN SET NEW.a = 1; SET NEW.b = 2; END ;;\nDELIMITER ;\nINSERT INTO t VALUES (1);\n");
+check('SQL split: DELIMITER blocks (triggers, routines) stay one statement', count($st) === 2 && strpos($st[0], 'SET NEW.a = 1; SET NEW.b = 2; END') !== false && $st[1] === 'INSERT INTO t VALUES (1)', json_encode($st));
+$st = $splitSql("\\! touch /tmp/gcb-pwned\nsystem id;\nsource /etc/passwd;\n");
+check('SQL split: mysql client commands are only text for the server (nothing runs)', !file_exists('/tmp/gcb-pwned') && count($st) === 2 && strpos($st[0], '\\! touch') === 0 && $st[1] === 'source /etc/passwd', json_encode($st));
+$st = $splitSql("-- only\n/* comments */\n;\n");
+check('SQL split: comment-only input sends nothing', $st === [], json_encode($st));
+check('SQL split: an oversized statement is refused', throws(function () {
+    $fh = fopen('php://memory', 'w+b');
+    fwrite($fh, 'INSERT INTO t VALUES (\'' . str_repeat('x', 5000) . "');\n");
+    rewind($fh);
+    \Gryphon\Backup\SqlImport::split($fh, static function (): void {}, 1000);
+}, 'larger than'));
 
 // --- Crypto
 $c = Crypto::encrypt('p@ss w0rd', 'gcb|alice|aaaa|password');
@@ -518,7 +545,7 @@ try {
         $r = \Gryphon\Backup\Sys::run(array_merge(\Gryphon\Backup\Sys::cmd('tar'), ['-tzf', "$T/fake/s3/" . rawurlencode("$prefix/$name")]));
         return array_values(array_filter(explode("\n", str_replace("\r", '', $r['out']))));
     };
-    $snaps = static fn () => array_map('basename', glob("$IH/.backup-snapshots/*.snar") ?: []);
+    $snaps = static fn () => array_map('basename', glob(\Gryphon\Backup\Backup::snapDir() . '/alice-*.snar') ?: []);
     check('incremental names: parsed with their full backup and part number', (Catalog::parse('alice', 'incr-homedir-alice-20261226-020000-003-20261229-020000.tar.gz') ?? [])['seq'] === 3
         && Catalog::parse('alice', 'incr-homedir-alice-20261226-020000-003-20261229-020000.tar.gz')['base'] === mktime(2, 0, 0, 12, 26, 2026));
     check('incremental names: part 000, a part older than its base, or another account are refused', Catalog::parse('alice', 'incr-homedir-alice-20261226-020000-000-20261229-020000.tar.gz') === null
@@ -543,8 +570,8 @@ try {
     $jd = Store::read('alice')['jobs'][$ij['id']];
     $f0 = $ls('inc');
     check('1st run: a full backup (normal name)', ($jd['last_status'] ?? '') === 'success' && count($f0) === 1 && preg_match('/^homedir-alice-/', $f0[0]), json_encode([$f0, $jd['last_message'] ?? '']));
-    check('1st run: chain starts at part 0, change list in ~/.backup-snapshots', ($jd['chain']['seq'] ?? -1) === 0 && count($snaps()) === 1, json_encode([$jd['chain'] ?? null, $snaps()]));
-    check('the change list is never inside the backup', !preg_grep('#backup-snapshots#', $members('inc', $f0[0])));
+    check('1st run: chain starts at part 0, change list in the root-owned snapshot folder (not the home folder)', ($jd['chain']['seq'] ?? -1) === 0 && count($snaps()) === 1 && !is_dir("$IH/.backup-snapshots"), json_encode([$jd['chain'] ?? null, $snaps()]));
+    check('the change list is never inside the backup', !preg_grep('#\\.snar$#', $members('inc', $f0[0])));
     sleep(1);
     file_put_contents("$IH/public_html/inc/a.txt", 'v2');
     unlink("$IH/public_html/inc/b.txt");
@@ -608,13 +635,22 @@ try {
     $now = $ls('inc');
     check('retention removes the old chain as a whole (full backup and its parts)', !in_array($f0[0], $now, true) && !in_array($f2[0], $now, true) && in_array($f3[0], $now, true) && count($now) === 3, json_encode($now));
     // A lost change list -> a new full backup, nothing breaks.
-    foreach (glob("$IH/.backup-snapshots/*.snar") ?: [] as $sf) {
+    foreach (glob(\Gryphon\Backup\Backup::snapDir() . '/alice-*.snar') ?: [] as $sf) {
         unlink($sf);
     }
     sleep(1);
     Runner::run('alice', $ij['id'], true);
     $jd = Store::read('alice')['jobs'][$ij['id']];
-    check('change list deleted by the customer -> a new full backup', ($jd['last_status'] ?? '') === 'success' && ($jd['chain']['seq'] ?? -1) === 0 && preg_match('/Uploaded homedir-alice-/', $jd['last_message']), (string) ($jd['last_message'] ?? ''));
+    check('change list lost -> a new full backup', ($jd['last_status'] ?? '') === 'success' && ($jd['chain']['seq'] ?? -1) === 0 && preg_match('/Uploaded homedir-alice-/', $jd['last_message']), (string) ($jd['last_message'] ?? ''));
+    // A change list path outside the snapshot folder (older versions, or a tampered file) is never used.
+    file_put_contents("$IH/planted.snar", "GNU tar-1.30-2\n");
+    \Gryphon\Backup\Backup::dropSnapshot('alice', (string) Store::read('alice')['jobs'][$ij['id']]['chain']['snap']);
+    Store::update('alice', static function (array &$d) use ($ij, $IH): void { $d['jobs'][$ij['id']]['chain']['snap'] = "$IH/planted.snar"; });
+    sleep(1);
+    Runner::run('alice', $ij['id'], true);
+    $jd = Store::read('alice')['jobs'][$ij['id']];
+    check('a change list outside the root-owned folder is ignored (new full backup, file untouched)', ($jd['chain']['seq'] ?? -1) === 0 && file_get_contents("$IH/planted.snar") === "GNU tar-1.30-2\n", json_encode($jd['chain'] ?? null));
+    @unlink("$IH/planted.snar");
     // Incremental switched off: normal full backups, change list removed.
     api('alice', 'job_save', ['id' => $ij['id'], 'label' => 'Inc home', 'destination_id' => $iid, 'backup_type' => 'homedir', 'frequency' => 'daily', 'hour' => '3', 'retention' => '3', 'notify' => 'never', 'incremental' => false]);
     sleep(1);
@@ -696,16 +732,24 @@ try {
     check('full backup: website files restored into a new folder', $restored && file_get_contents($restored[0]) === '<h1>restored site</h1>', json_encode($rd));
     $mlog = (string) @file_get_contents("$T/fake/mysql.log");
     check('a temporary MySQL user is created over stdin, limited to the account\'s databases (with _ escaped)', (bool) preg_match("/CREATE USER 'gcbr_[0-9a-f]{16}'@'localhost'/", $mlog) && strpos($mlog, 'ON `alice\\_wp`.*') !== false && strpos($mlog, 'bob') === false, $mlog);
-    check('database imported as the customer through that temporary user', (bool) preg_match('/IMPORT alice_wp as gcbr_[0-9a-f]{16}/', $mlog));
+    check('database imported through that temporary user, as plain SQL (not the mysql client)', (bool) preg_match('/IMPORT alice_wp as gcbr_[0-9a-f]{16}/', $mlog) && !preg_match('/defaults-extra-file/', (string) @file_get_contents("$T/fake/runuser.log")));
     check('DEFINER clauses removed from the dump', strpos($mlog, 'CREATE  TRIGGER t1') !== false || strpos($mlog, 'CREATE TRIGGER t1') !== false ? strpos($mlog, 'alice_old') === false : false, $mlog);
     check('temporary MySQL user removed afterwards', (bool) preg_match("/DROP USER IF EXISTS 'gcbr_[0-9a-f]{16}'@'localhost'/", $mlog));
     check('a missing database is created again through cPanel', strpos((string) @file_get_contents("$T/fake/uapi.log"), 'create_database alice_gone') !== false && strpos($mlog, 'IMPORT alice_gone') !== false);
     check('a database of another account is not restored', strpos($mlog, 'IMPORT bob_x') === false && $rd['status'] === 'warning' && strpos($rd['message'], 'bob_x') !== false, $rd['message']);
-    check('the private login folder is removed', !glob("$T/home/alice/.gcb-restore-*"));
+    check('nothing is written into the home folder for a database restore', !glob("$T/home/alice/.gcb-restore-*"));
     check('files are extracted by tar running as the customer', (bool) preg_match('/^alice .*tar\S* (--force-local )?-xzf - -C/m', (string) file_get_contents("$T/fake/runuser.log")));
     check('restore staging cleaned up', count(glob("$T/staging/*")) === 0);
     check('restore shown in activity', strpos((string) (Store::read('alice')['history'][0]['label'] ?? ''), 'Restore: ' . $fullName) === 0);
     check('status shows the last restore', (api('alice', 'status')['restore']['name'] ?? '') === $fullName);
+
+    // --- a storage that sends more than it listed is cut off (it could fill the server's disk)
+    $capDest = \Gryphon\Backup\Factory::build('alice', Store::read('alice')['destinations'][$s3id2]);
+    \Gryphon\Backup\Net::limitDownloads(100);
+    $capErr = errorOf(fn () => $capDest->download($fullId, "$T/capped.bin"));
+    \Gryphon\Backup\Net::limitDownloads(0);
+    check('a download larger than allowed is stopped (and not retried)', filesize("$T/build/full.tar.gz") > 100 && stripos($capErr, 'more data than') !== false && (!is_file("$T/capped.bin") || filesize("$T/capped.bin") <= 100), $capErr . ' ' . @filesize("$T/capped.bin"));
+    @unlink("$T/capped.bin");
 
     // --- copy to home folder, and home-folder restore to the original place
     $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => $fullId, 'mode' => 'download']);
@@ -931,6 +975,15 @@ try {
     api('alice', 'job_delete', ['id' => $ojob['id']]);
     api('alice', 'dest_delete', ['id' => $oid]);
     check('deleted destination is gone from the file', !isset(Store::read('alice')['destinations'][$oid]));
+
+    // --- a terminated account's settings never pass to a new account with the same name
+    file_put_contents("$T/sys/var/cpanel/users/dave", "USER=dave\nSTARTDATE=1700000000\n");
+    Store::update('dave', static function (array &$d): void { $d['excludes'] = ['/old-owner']; });
+    check('settings are tied to the account (cPanel creation time)', (Store::read('dave')['owner'] ?? '') === 's1700000000' && Store::read('dave')['excludes'] === ['/old-owner']);
+    file_put_contents("$T/sys/var/cpanel/users/dave", "USER=dave\nSTARTDATE=1800000000\n");
+    check('a new account with a re-used username starts empty', Store::read('dave')['excludes'] === [] && (api('dave', 'status')['destinations'] ?? null) === []);
+    Store::update('dave', static function (array &$d): void {});
+    check('...and the earlier account\'s settings are replaced on its first save', (Store::read('dave')['owner'] ?? '') === 's1800000000' && strpos((string) file_get_contents("$T/data/users/dave.json"), 'old-owner') === false);
 
     // --- the server log never contains secrets
     $log = (string) @file_get_contents("$T/engine.log");
