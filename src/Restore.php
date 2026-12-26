@@ -172,6 +172,8 @@ final class Restore
     /** Download one backup file into the work folder. */
     private static function fetch(Destination $dest, array $file, string $work): string
     {
+        // Checked before and after every download, so a license suspended during a restore stops it.
+        License::ensure();
         $archive = $work . '/archive' . (substr($file['name'], -3) === '.gz' ? '.tar.gz' : '.tar');
         @unlink($archive);
         // Never more than the listed size (plus a margin), and never into the server's reserve space.
@@ -195,6 +197,7 @@ final class Restore
         if (!is_file($archive) || filesize($archive) === 0) {
             throw new UserError('The backup file ' . $file['name'] . ' downloaded empty.');
         }
+        License::ensure();
         return $archive;
     }
 

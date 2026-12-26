@@ -12,7 +12,7 @@ if (!defined('GCB_RELAY')) {
     exit;
 }
 
-const RELAY_RECHECK = 21600;     // ask WHMCS again after 6 hours
+const RELAY_RECHECK = 3600;      // ask WHMCS again after 1 hour (the WHMCS hook makes changes count at once)
 const RELAY_GRACE = 7 * 86400;   // WHMCS unreachable this long -> the license counts as not verified
 const RELAY_CODE_TTL = 900;      // a parked sign-in code lives 15 minutes
 const RELAY_SKEW = 300;          // signed requests must be at most 5 minutes old
@@ -134,8 +134,8 @@ function relay_recheck(array $rec, bool $force = false): array
     }
     $w = relay_whmcs((string) $rec['key'], (string) $rec['ip'], (string) $rec['hostname']);
     if ($w === null) {
-        // Unreachable: keep the last answer, try again in 30 minutes, give up after the grace time.
-        $rec['checked'] = $now - RELAY_RECHECK + 1800;
+        // Unreachable: keep the last answer, try again in 10 minutes, give up after the grace time.
+        $rec['checked'] = $now - RELAY_RECHECK + 600;
         if ($now - (int) ($rec['verified'] ?? 0) > RELAY_GRACE) {
             $rec['status'] = 'Unverified';
             $rec['message'] = 'The license could not be checked for 7 days.';

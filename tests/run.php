@@ -1092,6 +1092,27 @@ try {
     check('...and the missed scheduled backup is queued', Queue::position('alice', 'backup', $gjob['id']) !== null);
     @unlink("$T/data/queue.json");
 
+    // --- WHMCS hook: a suspension counts at once, not at the next hourly check
+    $notify = function (string $key, string $event, string $secret = 'whmcs-licensing-secret-x', ?int $time = null) use ($portRelay): array {
+        $b = json_encode(['key_hash' => hash('sha256', $key), 'event' => $event, 'time' => $time ?? time()]);
+        $r = Net::http('POST', "http://127.0.0.1:$portRelay/notify.php", ['Content-Type: application/json', 'X-GCB-Signature: ' . hash_hmac('sha256', 'gcb-notify|' . $b, $secret)], $b);
+        return ['status' => $r['status'], 'json' => json_decode($r['body'], true) ?: []];
+    };
+    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Suspended']));
+    check('without the hook the service keeps its hourly answer', relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'status'])['json']['active'] === true);
+    check('hook: wrong secret refused', $notify('GB-TEST-ACTIVE-1', 'suspend', 'wrong-secret-12345')['status'] === 403);
+    check('hook: old (replayed) call refused', $notify('GB-TEST-ACTIVE-1', 'suspend', 'whmcs-licensing-secret-x', time() - 900)['status'] === 401);
+    $n = $notify('GB-TEST-ACTIVE-1', 'suspend');
+    check('hook: suspension counts at once on the service', ($n['json']['status'] ?? '') === 'Suspended' && relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'status'])['json']['active'] === false, json_encode($n));
+    check('hook: Google Drive / OneDrive tokens refused at once', relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'refresh', 'provider' => 'gdrive', 'refresh_token' => 'rt-2'])['status'] === 403);
+    $cache = json_decode((string) file_get_contents("$T/data/license-status.json"), true);
+    file_put_contents("$T/data/license-status.json", json_encode(['checked' => time() - 301] + $cache));
+    License::reset();
+    check('the server sees it at its next 5-minute check (no forced check)', License::status()['active'] === false);
+    check('hook: other products\' keys are ignored', ($notify('OTHER-PRODUCT-KEY', 'suspend')['json']['known'] ?? null) === false);
+    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active']));
+    check('hook: unsuspension counts at once', ($notify('GB-TEST-ACTIVE-1', 'unsuspend')['json']['status'] ?? '') === 'Active' && License::status(true)['active'] === true);
+
     // --- license service unreachable: the last answer counts for 7 days
     $cfgFile = "$T/etc/config.json";
     $cfgSaved = (string) file_get_contents($cfgFile);
@@ -1119,6 +1140,9 @@ try {
     $r2 = relaySigned($oldSid, $oldSecret, ['action' => 'status']);
     check('a retired server record that came back (race) is still refused', $r2['status'] === 403 && !is_file("$T/relaydata/servers/$oldSid.json"));
     check('re-activation gives a new server id and retires the old one', $lc['server_id'] !== $oldSid && !is_file("$T/relaydata/servers/$oldSid.json") && $r['status'] === 403);
+    $n = $notify('GB-TEST-ACTIVE-1', 'reissue');
+    check('hook: reissue retires the server at once (the license is free to move)', ($n['json']['status'] ?? '') === 'Retired' && License::status(true)['status'] === 'Invalid');
+    check('...and after a reissue the license activates again', License::activate('GB-TEST-ACTIVE-1')['active'] === true);
     check('storage still works after re-activation (same client ids)', !throws(fn () => api('alice', 'dest_test', ['id' => $gid])));
 
     // --- servers older than 1.8.0 (shared secret) keep signing in until the secret is removed

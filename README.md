@@ -34,9 +34,12 @@ One small **license and sign-in service** (a few PHP files on one https site,
 
 - **License.** Each server activates a license key once (the installer asks for it). The service checks
   the key with the WHMCS Licensing Addon for the server's IP and gives the server its own id and secret
-  (`/etc/gryphon-backup/license.json`, root, 0600). It asks WHMCS again every 6 hours. While the license is
-  not Active (Suspended, Expired/Cancelled, Invalid), **everything stops**: no backups, restores or storage
-  changes, and cPanel users see a neutral "Backups are paused... contact your hosting provider". If the
+  (`/etc/gryphon-backup/license.json`, root, 0600). Servers ask the service every 5 minutes; the service
+  hears about suspensions, terminations and reissues from a WHMCS hook at once, and asks WHMCS itself every
+  hour. While the license is not Active (Suspended, Expired/Cancelled/Terminated, Invalid), **everything
+  stops**: no backups, restores, downloads or storage changes (also checked during a running backup before
+  upload and around every restore download), Google Drive / OneDrive tokens are refused by the service
+  itself, and cPanel users see a neutral "Backups are paused... contact your hosting provider". If the
   service cannot be reached, the last Active answer counts for 7 days.
 - **Sign-in.** Google and Microsoft need one fixed return address while every server has its own hostname.
   Only the service holds the Google/Microsoft **client secrets**: it swaps sign-in codes and refresh
@@ -91,7 +94,8 @@ $PHP /usr/local/gryphon-backup/bin/engine.php license          # activate again 
 ```
 
 Moving a license to another server: click **Reissue** on the license in WHMCS, then activate it on the
-new server. The old server stops at its next check.
+new server. With the hook, the old server is retired at once and stops within 5 minutes. (Without the hook,
+reissue right before activating: the hourly check would otherwise lock the license to the old IP again.)
 
 **Back up `/etc/gryphon-backup/master.key` somewhere off the server.** Without it, saved logins
 cannot be read and customers must enter them again.
@@ -108,8 +112,12 @@ Uninstall: `bash uninstall.sh` (keeps data) or `bash uninstall.sh --purge` (eras
 2. Module settings: set a **Licensing Secret Key** (a long random value). Allow domain conflicts and
    directory conflicts (servers send their hostname and `/usr/local/gryphon-backup`), but leave the
    **IP** check on: the license is locked to the server's IP.
-3. Each order gets a license key; suspending, cancelling or terminating the service in WHMCS pauses
-   backups on that server within 6 hours.
+3. Each order gets a license key.
+4. Copy `whmcs/gryphon_license_hook.php` to `<whmcs>/includes/hooks/` and set `GRYPHON_NOTIFY_SECRET` in it to
+   the Licensing Secret Key (optionally `GRYPHON_PRODUCT_IDS` to the product id). Then suspending,
+   unsuspending, terminating or reissuing a license counts on the server within about 5 minutes (Google
+   Drive / OneDrive at once). Without the hook it takes up to an hour. Changes made only on the Licensing
+   Addon's own license page do not fire the hook; the hourly check catches those.
 
 ### 2. The service
 White-label: customers see the service's domain in the address bar and your app name, logo, support
@@ -117,7 +125,7 @@ e-mail and policy links on Google's and Microsoft's consent screens. Use a neutr
 all of them (service, homepage, privacy policy, terms, support e-mail), never your hosting brand.
 
 1. Make a folder on an https site you control, e.g. `https://auth.gryphonbackup.com/`, and upload
-   `relay/api.php`, `relay/register.php`, `relay/callback.php`, `relay/claim.php`, `relay/common.php`,
+   `relay/api.php`, `relay/register.php`, `relay/notify.php`, `relay/callback.php`, `relay/claim.php`, `relay/common.php`,
    `relay/.htaccess`. Keep the site **DNS only** (not behind a proxy such as Cloudflare): licenses are
    locked to the IP the service sees.
 2. Copy `relay/config.sample.php` to `config.php` there (chmod 600) and fill it in **on that server only**:
@@ -264,7 +272,7 @@ How it stays safe (the archive is untrusted: the customer controls the storage):
 php tests/run.php
 ```
 
-324 checks: encryption and tamper detection, validation, the SSRF guard, AWS SigV4 against Amazon's
+334 checks: encryption and tamper detection, validation, the SSRF guard, AWS SigV4 against Amazon's
 published test vectors, schedules, log redaction, and end-to-end runs against a local fake S3 (signature
 checked, multipart), Google Drive (resumable, with a simulated mid-upload failure), OneDrive (upload
 session, no token on upload URL) and the real license and sign-in service against a fake WHMCS (activation, unsigned WHMCS answers,

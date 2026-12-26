@@ -9,7 +9,9 @@ namespace Gryphon\Backup;
  * kept in /etc/gryphon-backup/license.json (root, 0600). Every later request to the service is signed
  * with that secret.
  *
- * The status is asked again every 6 hours (cron does it, so the cPanel page rarely waits for it).
+ * The status is asked again every 5 minutes (cron does it, so the cPanel page rarely waits for it). The
+ * service answers from its own record, which WHMCS updates at once through a hook (suspend, unsuspend,
+ * terminate, reissue) and which it re-checks with WHMCS every hour.
  * While it is not Active, everything stops: no backups, restores or storage changes. If the service
  * cannot be reached, the last Active answer counts for 7 days.
  *
@@ -18,8 +20,8 @@ namespace Gryphon\Backup;
  */
 final class License
 {
-    private const RECHECK = 21600;
-    private const RETRY = 900;
+    private const RECHECK = 300;     // cron runs every 5 minutes, so the status is at most ~10 minutes old
+    private const RETRY = 300;
     private const GRACE = 7 * 86400;
     private const STATUSES = ['Active', 'Suspended', 'Expired', 'Invalid', 'Missing', 'Unverified'];
 

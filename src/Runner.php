@@ -151,6 +151,7 @@ final class Runner
             }
             $size = (int) filesize($archive['path']);
             $name = $seq > 0 ? self::incrName($user, $type, $base, $seq, $start) : self::remoteName($user, $type, $start, $archive['ext']);
+            License::ensure(); // the license may have been suspended while the archive was being made
             $dest->upload($archive['path'], $name);
             Fs::rmTree($work);
             $work = null;
@@ -183,6 +184,7 @@ final class Runner
                 return $doc['jobs'][$jobId]['uploads'];
             });
 
+            License::ensure();
             [$deleted, $pruneError, $deletedNames] = self::prune($dest, $user, $jobId, (int) $job['retention'], $uploads, (string) $destRec['id']);
             if ($deletedNames) {
                 Store::update($user, static function (array &$doc) use ($jobId, $deletedNames, $destRec): void {
