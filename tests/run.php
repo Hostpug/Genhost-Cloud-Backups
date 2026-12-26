@@ -292,6 +292,14 @@ check('daily later today', $fmt(Schedule::next(['frequency' => 'daily', 'hour' =
 check('daily tomorrow', $fmt(Schedule::next(['frequency' => 'daily', 'hour' => 2, 'minute' => 5, 'weekday' => 0, 'monthday' => 1], $base)) === '2026-12-25 02:05 Fri');
 check('weekly sunday', $fmt(Schedule::next(['frequency' => 'weekly', 'hour' => 3, 'minute' => 0, 'weekday' => 0, 'monthday' => 1], $base)) === '2026-12-27 03:00 Sun');
 check('weekly same day passed -> next week', $fmt(Schedule::next(['frequency' => 'weekly', 'hour' => 1, 'minute' => 0, 'weekday' => 4, 'monthday' => 1], $base)) === '2026-12-31 01:00 Thu');
+
+// The cPanel UAPI module (Perl) has its own list of allowed actions: it must match the engine's.
+preg_match('/qw\((.*?)\)/s', (string) file_get_contents(__DIR__ . '/../cpanel/uapi/GryphonBackup.pm'), $pmList);
+$pmActions = preg_split('/\s+/', trim($pmList[1] ?? ''));
+sort($pmActions);
+$engineActions = Api::ACTIONS;
+sort($engineActions);
+check('the UAPI module allows exactly the actions the engine has', $pmActions === $engineActions, implode(' ', array_diff($engineActions, $pmActions)) . ' / ' . implode(' ', array_diff($pmActions, $engineActions)));
 check('monthly next month', $fmt(Schedule::next(['frequency' => 'monthly', 'hour' => 4, 'minute' => 10, 'weekday' => 0, 'monthday' => 5], $base)) === '2027-01-05 04:10 Tue');
 check('monthly this month', $fmt(Schedule::next(['frequency' => 'monthly', 'hour' => 4, 'minute' => 10, 'weekday' => 0, 'monthday' => 28], $base)) === '2026-12-28 04:10 Mon');
 

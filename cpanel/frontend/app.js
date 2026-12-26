@@ -274,17 +274,20 @@
         root.textContent = '';
         if (S.license && !S.license.active) {
             // The server's license is not active: everything is paused, so show only why.
+            titleBar(false);
             root.appendChild(el('div', { class: 'gcb-single' }, intro(),
                 el('div', { class: 'gcb-alert gcb-alert-error', role: 'alert', text: S.license.message })));
             return;
         }
         if (!S.destinations.length && !S.jobs.length) {
+            titleBar(false);
             root.appendChild(el('div', { class: 'gcb-single' }, intro(), renderWelcome(), footNote()));
             scheduleRefresh();
             return;
         }
         if (!tabDef(tab)) { tab = 'overview'; }
         var def = tabDef(tab);
+        titleBar(true);
         root.appendChild(el('div', { class: 'gcb-page' }, intro(), tabsNav(),
             el('div', { class: 'gcb-panel' }, pageHead(def), renderTab(tab)), footNote()));
         scheduleRefresh();
@@ -314,9 +317,44 @@
         return el('p', { class: 'gcb-foot', text: 'Times are shown in server time (' + S.timezone + '). Current server time: ' + S.server_time + '.' });
     }
 
-    /** cPanel already shows the page title, so the page starts with one line about what it does. */
+    /** The page intro. Where cPanel's own page title is not found, it carries the logo, name and badge itself. */
     function intro() {
-        return el('p', { class: 'gcb-intro', text: 'Automatic backups of your website, databases and e-mail to your own storage.' });
+        var p = el('p', { class: 'gcb-intro', text: 'Automatic backups of your website, databases and e-mail to your own storage.' });
+        if (titleEl()) { return p; }
+        return el('div', {}, el('div', { class: 'gcb-titled gcb-titled-own' },
+            el('span', { class: 'gcb-title-logo' }, icon('logo')), el('strong', { text: 'Gryphon Backup' }), statusBadge()), p);
+    }
+
+    var titleCache;
+    /** cPanel's page heading ("Gryphon Backup"), outside the plugin. Found by its text, so theme changes do not break it. */
+    function titleEl() {
+        if (titleCache !== undefined) { return titleCache; }
+        titleCache = null;
+        var hs = document.querySelectorAll('h1');
+        for (var i = 0; i < hs.length; i++) {
+            if (!root.contains(hs[i]) && hs[i].textContent.trim() === 'Gryphon Backup') { titleCache = hs[i]; break; }
+        }
+        return titleCache;
+    }
+
+    /** Logo before cPanel's page title and the status badge at its far end. */
+    function titleBar(withBadge) {
+        var h = titleEl();
+        if (!h) { return; }
+        h.classList.add('gcb-titled');
+        if (!h.querySelector('.gcb-title-logo')) { h.insertBefore(el('span', { class: 'gcb-title-logo' }, icon('logo')), h.firstChild); }
+        var old = h.querySelector('.gcb-badge');
+        if (old) { old.remove(); }
+        if (withBadge) { h.appendChild(statusBadge()); }
+    }
+
+    function statusBadge() {
+        if ((S.license && !S.license.active) || (!S.destinations.length && !S.jobs.length)) { return null; }
+        var h = healthInfo();
+        var text = { ok: h.pill === 'Healthy' ? 'All backups healthy' : 'Backups scheduled', run: 'Backup in progress', bad: 'Action required', warn: h.pill, idle: 'No backup jobs' }[h.k];
+        var b = el(h.act ? 'button' : 'span', { type: h.act ? 'button' : null, class: 'gcb-badge gcb-badge-' + h.k, role: h.act ? null : 'status', title: h.title + '. ' + h.text, onclick: h.act || null },
+            el('span', { class: 'gcb-badge-dot', 'aria-hidden': 'true' }), text);
+        return b;
     }
 
     function tabsNav() {
@@ -513,11 +551,13 @@
         var h = healthInfo();
         var wrap = el('div', { class: 'gcb-stack' });
         if (S.restore && S.restore.state) { wrap.appendChild(restoreNotice()); }
-        wrap.appendChild(el('section', { class: 'gcb-card gcb-health gcb-health-' + h.k, role: 'status' },
-            el('span', { class: 'gcb-health-ico' }, h.k === 'run' ? el('span', { class: 'gcb-spin' }) : icon(h.k === 'ok' ? 'shield' : h.k === 'idle' ? 'clock' : 'alert')),
-            el('div', { class: 'gcb-health-text' }, el('strong', { text: h.title }), el('span', { text: h.text })),
-            h.act ? btn(h.actText, '', h.act) : null,
-            chip({ ok: 'ok', warn: 'warn', bad: 'bad', run: 'run', idle: 'idle' }[h.k], h.pill)));
+        // The overall status is the badge beside the page title; a message here only when something needs doing.
+        if (h.k === 'bad' || h.k === 'warn' || h.k === 'idle') {
+            wrap.appendChild(el('section', { class: 'gcb-card gcb-health gcb-health-' + h.k, role: 'status' },
+                el('span', { class: 'gcb-health-ico' }, icon(h.k === 'idle' ? 'clock' : 'alert')),
+                el('div', { class: 'gcb-health-text' }, el('strong', { text: h.title }), el('span', { text: h.text })),
+                h.act ? btn(h.actText, '', h.act) : null));
+        }
 
         var lastOk = S.history.filter(function (x) { return x.kind === 'backup' && (x.status === 'success' || x.status === 'warning'); })[0];
         var next = nextJob();
@@ -533,7 +573,7 @@
             kpi('Storage destinations', String(S.destinations.length), broken ? broken + ' need' + (broken === 1 ? 's' : '') + ' attention' : 'All connected', broken ? 'bad' : 'ok'),
             kpi('Active backup jobs', String(active), S.jobs.length + ' of ' + S.limits.max_jobs + ' jobs in use')));
 
-        var recent = S.history.slice(0, 5);
+        var recent = S.history.slice(0, 3);
         wrap.appendChild(card('Recent activity', S.history.length ? btn('View full log', 'link', function () { go('activity'); }) : null,
             recent.length ? activityTable(recent) : el('p', { class: 'gcb-card-empty', text: 'No backups or restores in the last 30 days.' })));
         return wrap;
@@ -666,7 +706,7 @@
         var kind = r.status === 'success' ? 'ok' : r.status === 'warning' ? 'warn' : r.status === 'cancelled' ? 'idle' : 'bad';
         var what = copy ? 'Copy' : 'Restore';
         var title = r.status === 'success' ? what + ' completed' : r.status === 'warning' ? what + ' completed with warnings' : r.status === 'cancelled' ? what + ' cancelled' : what + ' failed';
-        var dismiss = btn('Dismiss', 'ghost', function (e) {
+        var dismiss = btn('Dismiss', 'sm', function (e) {
             busy(e.currentTarget, true, 'Dismiss');
             api('restore_dismiss').then(function () { S.restore = null; render(); }).catch(function (err) { busy(e.currentTarget, false); toast(err.message, 'error'); });
         });
