@@ -89,6 +89,7 @@ final class Restore
             if (!Sys::hasFeature($user)) {
                 throw new UserError('Gryphon Backup is not included in this hosting plan any more.');
             }
+            License::ensure();
             $rec = Store::read($user)['destinations'][$task['dest_id']] ?? null;
             if (!is_array($rec)) {
                 throw new UserError('The storage was deleted.');

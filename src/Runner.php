@@ -107,6 +107,7 @@ final class Runner
             if (!Sys::hasFeature($user)) {
                 throw new UserError('Gryphon Backup is not included in this hosting plan any more.');
             }
+            License::ensure();
             $doc = Store::read($user);
             $destRec = $doc['destinations'][$job['destination_id']] ?? null;
             if (!is_array($destRec)) {

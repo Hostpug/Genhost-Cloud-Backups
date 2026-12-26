@@ -61,8 +61,12 @@ final class Engine
                 return self::init();
             case 'check':
                 return self::check();
+            case 'license':
+                return self::license();
+            case 'license-status':
+                return self::licenseStatus();
         }
-        fwrite(STDERR, "Usage: engine.php api USER | run USER JOB [manual] | restore USER ID | worker N | cron | init | check\n");
+        fwrite(STDERR, "Usage: engine.php api USER | run USER JOB [manual] | restore USER ID | worker N | cron | init | check | license | license-status\n");
         return 2;
     }
 
@@ -95,15 +99,93 @@ final class Engine
         }
         $cfg = Paths::configFile();
         if (!file_exists($cfg)) {
-            $defaults = Config::defaults();
-            $defaults['relay_secret'] = '';
-            Fs::writeAtomic($cfg, json_encode($defaults, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
-            echo "Created $cfg (edit it to switch on Google Drive and OneDrive).\n";
+            Fs::writeAtomic($cfg, json_encode(Config::defaults(), JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+            echo "Created $cfg\n";
+        } elseif (is_file(License::file())) {
+            // Only once licensed: until then an older engine on this server may still need them.
+            self::dropOldSecrets($cfg);
         }
         @chmod($cfg, 0600);
         Fs::ensureDir(Config::stagingDir());
         Fs::ensureDir(Backup::snapDir(), 0711);
         return 0;
+    }
+
+    /**
+     * Before 1.8.0 every server kept the Google / Microsoft client secrets and a shared relay secret in
+     * config.json. Now only the license service has them: take them out of this server.
+     */
+    private static function dropOldSecrets(string $cfg): void
+    {
+        $raw = Fs::read($cfg);
+        $j = $raw === null ? null : json_decode($raw, true);
+        if (!is_array($j)) {
+            return;
+        }
+        $old = ['relay_secret', 'google_client_id', 'google_client_secret', 'microsoft_client_id', 'microsoft_client_secret'];
+        $found = array_values(array_intersect($old, array_keys($j)));
+        if ($found === []) {
+            return;
+        }
+        foreach ($found as $k) {
+            unset($j[$k]);
+        }
+        Fs::writeAtomic($cfg, json_encode($j, JSON_PRETTY_PRINT | JSON_UNESCAPED_SLASHES) . "\n");
+        echo 'Removed from ' . $cfg . ' (now kept only by the license service): ' . implode(', ', $found) . "\n";
+    }
+
+    /** Activate the license. The key is read from standard input, so it never shows in the process list. */
+    private static function license(): int
+    {
+        if (function_exists('posix_isatty') && @posix_isatty(STDIN)) {
+            echo 'License key: ';
+        }
+        $key = trim((string) fgets(STDIN, 256));
+        if ($key === '') {
+            fwrite(STDERR, "No license key given.\n");
+            return 2;
+        }
+        try {
+            $s = License::activate($key);
+        } catch (UserError $e) {
+            fwrite(STDERR, 'License not activated: ' . $e->getMessage() . "\n");
+            return 1;
+        } catch (\Throwable $e) {
+            fwrite(STDERR, 'License not activated: ' . Log::redact($e->getMessage()) . "\n");
+            return 1;
+        }
+        echo 'License activated. Status: ' . $s['status'] . "\n";
+        return $s['active'] ? 0 : 1;
+    }
+
+    private static function licenseStatus(): int
+    {
+        try {
+            $s = License::status(true);
+        } catch (\Throwable $e) {
+            fwrite(STDERR, Log::redact($e->getMessage()) . "\n");
+            return 1;
+        }
+        echo self::licenseLine($s) . "\n";
+        return $s['active'] ? 0 : 1;
+    }
+
+    private static function licenseLine(array $s): string
+    {
+        if ($s['status'] === 'Missing') {
+            return 'License: not activated (run: engine.php license)';
+        }
+        $line = 'License: ' . $s['status'] . ($s['detail'] !== '' ? ' (' . $s['detail'] . ')' : '');
+        if ($s['verified'] > 0) {
+            $line .= ', last confirmed ' . date('Y-m-d H:i', $s['verified']);
+        }
+        if ($s['error'] !== '') {
+            $line .= "\n  The license service could not be reached: " . $s['error'];
+        }
+        if ($s['active']) {
+            $line .= "\n  Google Drive: " . ($s['google_client_id'] !== '' ? 'available' : 'not offered') . ', OneDrive: ' . ($s['microsoft_client_id'] !== '' ? 'available' : 'not offered');
+        }
+        return $line;
     }
 
     private static function check(): int
@@ -125,6 +207,13 @@ final class Engine
         }
         echo 'CloudLinux CageFS: ' . (@is_executable(Sys::cmd('cagefs_enter')[0]) ? 'yes (restores run inside each caged account\'s CageFS)' : 'not installed') . "\n";
         echo 'Database restore: ' . (extension_loaded('mysqli') ? 'yes' : 'no (the PHP mysqli extension is missing)') . "\n";
+        if (extension_loaded('curl') && is_dir(Paths::data())) {
+            try {
+                echo self::licenseLine(License::status()) . "\n";
+            } catch (\Throwable $e) {
+                echo 'License: ' . Log::redact($e->getMessage()) . "\n";
+            }
+        }
         if (extension_loaded('curl')) {
             echo 'SFTP support: ' . (\Gryphon\Backup\Dest\Ftp::sftpAvailable() ? 'yes' : 'no (curl has no SFTP, or ssh-keyscan is missing)') . "\n";
         }

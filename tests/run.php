@@ -10,6 +10,8 @@ use Gryphon\Backup\Config;
 use Gryphon\Backup\Crypto;
 use Gryphon\Backup\Dest\S3;
 use Gryphon\Backup\Engine;
+use Gryphon\Backup\License;
+use Gryphon\Backup\Cron;
 use Gryphon\Backup\Factory;
 use Gryphon\Backup\Log;
 use Gryphon\Backup\Net;
@@ -78,17 +80,26 @@ $env = [
     'GCB_TEST_CHUNK' => '1048576', // php -S on Windows stalls on large request bodies (even 4 MB at times)
     'GCB_TEST_TIMEOUT' => '15', // a stuck local request fails in 15 s instead of 3 min
     'GCB_RELAY_CONFIG' => "$T/relay-config.php",
+    'FAKE_WHMCS_SECRET' => 'whmcs-licensing-secret-x',
 ];
 foreach ($env as $k => $v) {
     putenv("$k=$v");
 }
-$relaySecret = bin2hex(random_bytes(32));
-file_put_contents("$T/relay-config.php", '<?php return ' . var_export(['secret' => $relaySecret, 'storage' => "$T/relaydata", 'brand' => 'Gryphon Test'], true) . ';');
-file_put_contents("$T/etc/config.json", json_encode([
-    'relay_url' => "http://127.0.0.1:$portRelay",
-    'relay_secret' => $relaySecret,
+$relaySecret = bin2hex(random_bytes(32)); // the shared secret of servers older than 1.8.0
+file_put_contents("$T/relay-config.php", '<?php return ' . var_export([
+    'secret' => $relaySecret,
+    'storage' => "$T/relaydata",
+    'brand' => 'Gryphon Test',
+    'whmcs_verify_url' => "http://127.0.0.1:$portCloud/whmcs/verify.php",
+    'whmcs_secret' => 'whmcs-licensing-secret-x',
     'google_client_id' => 'gid', 'google_client_secret' => 'client-secret-x',
     'microsoft_client_id' => 'mid', 'microsoft_client_secret' => 'client-secret-x',
+    'allow_http' => true,
+    'endpoints' => ['google_token' => "http://127.0.0.1:$portCloud/token", 'ms_token' => "http://127.0.0.1:$portCloud/token"],
+], true) . ';');
+file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active', 'GB-TEST-ACTIVE-2' => 'Active', 'GB-TEST-BADSIG' => 'BadSig', 'GB-TEST-SUSP' => 'Suspended']));
+file_put_contents("$T/etc/config.json", json_encode([
+    'relay_url' => "http://127.0.0.1:$portRelay",
     'staging_dir' => "$T/staging",
     'min_free_bytes' => 1,
     'max_retention' => 30,
@@ -130,6 +141,20 @@ function api(string $user, string $action, array $p = []): array
 {
     return Api::handle($user, $action, $p);
 }
+/** A request to the relay's api.php signed as server $sid. */
+function relaySigned(string $sid, string $secret, array $body, ?int $ts = null): array
+{
+    global $portRelay;
+    $b = json_encode($body);
+    $ts = $ts ?? time();
+    $r = Net::http('POST', "http://127.0.0.1:$portRelay/api.php", ['Content-Type: application/json', "X-GCB-Server: $sid", "X-GCB-Time: $ts", 'X-GCB-Signature: ' . hash_hmac('sha256', "gcb-api|$sid|$ts|$b", $secret)], $b);
+    return ['status' => $r['status'], 'json' => json_decode($r['body'], true) ?: []];
+}
+function licenseCreds(): array
+{
+    global $T;
+    return json_decode((string) file_get_contents("$T/etc/license.json"), true);
+}
 function startServer(string $docroot, int $port, ?string $router)
 {
     $cmd = [PHP_BINARY, '-d', 'post_max_size=0', '-d', 'memory_limit=1024M', '-S', "127.0.0.1:$port", '-t', $docroot];
@@ -156,6 +181,9 @@ function fakeState(): array
 }
 
 Crypto::generateKeyFile();
+// Until the end-to-end part activates a real license: a license that counts as active (checked just now).
+file_put_contents("$T/etc/license.json", json_encode(['key' => 'GB-UNIT', 'server_id' => str_repeat('a', 32), 'server_secret' => str_repeat('b', 64)]));
+file_put_contents("$T/data/license-status.json", json_encode(['sid' => str_repeat('a', 32), 'status' => 'Active', 'checked' => time(), 'verified' => time(), 'google_client_id' => 'gid', 'microsoft_client_id' => 'mid', 'redirect_uri' => "http://127.0.0.1:$portRelay/callback.php"]));
 
 echo "Unit tests\n";
 
@@ -907,13 +935,37 @@ try {
     Queue::forget('alice', 'backup', $job['id']);
 
 
+    // --- license activation (WHMCS Licensing Addon behind the relay)
+    rename("$T/etc/license.json", "$T/etc/license.unit");
+    License::reset();
+    $st = api('alice', 'status');
+    check('no license: the page explains, neutrally', $st['license']['active'] === false && strpos($st['license']['message'], 'not activated') !== false && stripos($st['license']['message'], 'genhost') === false && stripos($st['license']['message'], 'gryphon') === false);
+    check('no license: changes are refused', throws(fn () => api('alice', 'job_save', ['label' => 'x']), 'not activated'));
+    check('no license: Google Drive is not offered', $st['capabilities']['gdrive'] === false);
+    check('activation: unknown key refused', throws(fn () => License::activate('GB-TEST-NOPE'), 'not valid'));
+    check('activation: unsigned "Active" answer from WHMCS refused', throws(fn () => License::activate('GB-TEST-BADSIG'), 'not valid'));
+    check('activation: suspended key refused', throws(fn () => License::activate('GB-TEST-SUSP'), 'suspended'));
+    check('activation: malformed key refused before any request', throws(fn () => License::activate("x\n<status>Active"), 'does not look like'));
+    file_put_contents("$T/fake/whmcs.json", json_encode(['_down' => true]));
+    check('activation: WHMCS unreachable explained', throws(fn () => License::activate('GB-TEST-ACTIVE-1'), 'could not be reached'));
+    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active', 'GB-TEST-ACTIVE-2' => 'Active', 'GB-TEST-SUSP' => 'Suspended']));
+    check('no license file was written by failed activations', !is_file("$T/etc/license.json"));
+    $ls = License::activate('GB-TEST-ACTIVE-1');
+    $lc = licenseCreds();
+    check('activation: active key accepted, server id and secret saved', $ls['active'] === true && $ls['status'] === 'Active' && preg_match('/^[a-f0-9]{32}$/', $lc['server_id']) === 1 && preg_match('/^[a-f0-9]{64}$/', $lc['server_secret']) === 1);
+    check('WHMCS was asked with the server IP and install folder', (bool) array_filter(fakeState()['events'], fn ($e) => $e === 'whmcs:GB-TEST-ACTIVE-1:127.0.0.1:/usr/local/gryphon-backup'));
+    check('license status gives the public client ids and redirect URL', $ls['google_client_id'] === 'gid' && $ls['microsoft_client_id'] === 'mid' && $ls['redirect_uri'] === "http://127.0.0.1:$portRelay/callback.php");
+    check('Google Drive offered once licensed', api('alice', 'status')['capabilities']['gdrive'] === true);
+    check('the relay keeps no client secret on this server', strpos((string) file_get_contents("$T/etc/config.json") . file_get_contents("$T/data/license-status.json"), 'client-secret-x') === false);
+
     // --- relay + Google Drive sign-in
     $start = api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'My Drive', 'folder' => 'Gryphon Backup']);
     parse_str((string) parse_url($start['url'], PHP_URL_QUERY), $q);
     check('google URL has PKCE, state and drive.file scope only', $q['code_challenge_method'] === 'S256' && strlen($q['code_challenge']) === 43 && $q['state'] === $start['state'] && strpos($q['scope'], 'drive.file') !== false && strpos($q['scope'], 'auth/drive ') === false);
     check('poll before sign-in -> pending', api('alice', 'oauth_poll', ['state' => $start['state']])['status'] === 'pending');
     check('bob cannot finish alice\'s sign-in', throws(fn () => api('bob', 'oauth_poll', ['state' => $start['state']]), 'not found'));
-    $bad = substr($start['state'], 0, 44) . str_repeat('A', 22);
+    check('state carries this server\'s id', strncmp($start['state'], $lc['server_id'] . '.', 33) === 0);
+    $bad = substr($start['state'], 0, 77) . str_repeat('A', 22);
     $r = Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($bad) . '&code=x');
     check('relay rejects a forged state', $r['status'] === 400);
     $r = Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($start['state']) . '&code=good-code&scope=x');
@@ -923,8 +975,10 @@ try {
     check('google connected (second callback could not overwrite the code)', $done['status'] === 'done' && $done['destination']['account'] === 'customer@example.com', json_encode($done));
     $gid = $done['destination']['id'];
     check('state cannot be used twice', throws(fn () => api('alice', 'oauth_poll', ['state' => $start['state']]), 'not found'));
+    $r = relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'exchange', 'state' => $start['state'], 'verifier' => str_repeat('v', 64), 'provider' => 'gdrive']);
+    check('relay code is gone after claiming', ($r['json']['status'] ?? '') === 'pending', json_encode($r));
     $r = Net::http('POST', "http://127.0.0.1:$portRelay/claim.php", ['Content-Type: application/x-www-form-urlencoded'], http_build_query(['state' => $start['state']]));
-    check('relay code is gone after claiming', strpos($r['body'], 'pending') !== false);
+    check('the old claim endpoint does not accept new states', $r['status'] === 400);
     check('relay rejects GET claim', Net::http('GET', "http://127.0.0.1:$portRelay/claim.php")['status'] === 405);
     check('relay hides config.php-style files', in_array(Net::http('GET', "http://127.0.0.1:$portRelay/common.php")['status'], [403, 404, 200], true));
     $file = file_get_contents("$T/data/users/alice.json");
@@ -980,6 +1034,116 @@ try {
     $start = api('alice', 'oauth_start', ['provider' => 'onedrive', 'reconnect' => $oid]);
     Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($start['state']) . '&error=access_denied');
     check('denied sign-in explained', throws(fn () => api('alice', 'oauth_poll', ['state' => $start['state']]), 'not allowed'));
+
+    // --- license service: requests must be signed by a registered server
+    $r = Net::http('POST', "http://127.0.0.1:$portRelay/api.php", ['Content-Type: application/json'], '{"action":"status"}');
+    check('relay api: unsigned request refused', $r['status'] === 401);
+    $r = relaySigned($lc['server_id'], str_repeat('0', 64), ['action' => 'status']);
+    check('relay api: wrong signature refused', $r['status'] === 403);
+    $r = relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'status'], time() - 900);
+    check('relay api: old (replayed) request refused', $r['status'] === 401);
+    $r = relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'status']);
+    check('relay api: signed status works and has no secrets', $r['status'] === 200 && $r['json']['active'] === true && strpos(json_encode($r['json']), 'client-secret') === false);
+    $r = relaySigned('../../etc/passwd', $lc['server_secret'], ['action' => 'status']);
+    check('relay api: odd server ids refused', $r['status'] === 403);
+
+    // another licensed server cannot collect this server's sign-in code
+    $reg = json_decode(Net::http('POST', "http://127.0.0.1:$portRelay/register.php", ['Content-Type: application/json'], json_encode(['license_key' => 'GB-TEST-ACTIVE-2', 'hostname' => 'other.example']))['body'], true);
+    check('a second license registers its own server', is_array($reg) && !empty($reg['ok']) && $reg['server_id'] !== $lc['server_id']);
+    $start = api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'Drive 2', 'folder' => 'B']);
+    Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($start['state']) . '&code=good-code');
+    $r = relaySigned($reg['server_id'], $reg['server_secret'], ['action' => 'exchange', 'state' => $start['state'], 'verifier' => str_repeat('v', 64), 'provider' => 'gdrive']);
+    check('another server cannot exchange this server\'s sign-in', $r['status'] === 400 && ($r['json']['error'] ?? '') === 'invalid_state');
+    $done = api('alice', 'oauth_poll', ['state' => $start['state']]);
+    check('...and this server still can', $done['status'] === 'done', json_encode($done));
+    api('alice', 'dest_delete', ['id' => $done['destination']['id']]);
+    // the license is locked to the IP it was activated from
+    $f2 = "$T/relaydata/servers/{$reg['server_id']}.json";
+    $rec2 = json_decode((string) file_get_contents($f2), true);
+    $rec2['ip'] = '203.0.113.9';
+    file_put_contents($f2, json_encode($rec2));
+    $r = relaySigned($reg['server_id'], $reg['server_secret'], ['action' => 'refresh', 'provider' => 'gdrive', 'refresh_token' => 'rt-2']);
+    check('a copied server secret is useless from another IP', $r['status'] === 403 && ($r['json']['error'] ?? '') === 'ip');
+    check('the relay stores no tokens', !preg_match('/rt-[12]|at-[12]|good-code/', implode('', array_map('file_get_contents', glob("$T/relaydata/servers/*.json") ?: []))));
+
+    // --- suspended license: everything stops
+    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Suspended', 'GB-TEST-ACTIVE-2' => 'Active']));
+    $ls = License::status(true);
+    check('suspension seen at the next check', $ls['active'] === false && $ls['status'] === 'Suspended');
+    $st = api('alice', 'status');
+    check('cPanel page says backups are paused (suspended)', $st['license']['active'] === false && strpos($st['license']['message'], 'suspended') !== false && strpos($st['license']['message'], 'hosting provider') !== false);
+    check('suspended: storage changes refused', throws(fn () => api('alice', 'dest_test', ['id' => $gid]), 'suspended'));
+    check('suspended: restores refused', throws(fn () => api('alice', 'restore_start', ['dest_id' => $gid, 'file_id' => 'x', 'mode' => 'download']), 'suspended'));
+    check('suspended: Run now refused', throws(fn () => api('alice', 'job_run', ['id' => $gjob['id']]), 'suspended'));
+    Runner::run('alice', $gjob['id'], true);
+    $j = Store::read('alice')['jobs'][$gjob['id']];
+    check('suspended: a queued backup stops with the reason', $j['last_status'] === 'failed' && strpos((string) $j['last_message'], 'suspended') !== false, (string) $j['last_message']);
+    $r = relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'refresh', 'provider' => 'gdrive', 'refresh_token' => 'rt-2']);
+    check('suspended: the relay refuses new access tokens itself', $r['status'] === 403 && ($r['json']['error'] ?? '') === 'license');
+    Store::update('alice', function (array &$d) use ($gjob) { $d['jobs'][$gjob['id']]['next_run'] = time() - 60; $d['jobs'][$gjob['id']]['enabled'] = true; });
+    @unlink("$T/data/queue.json");
+    Cron::enqueueDue(time());
+    check('suspended: cron queues no scheduled backups', Queue::waiting() === 0);
+    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Expired']));
+    check('expired/cancelled license explained', strpos(License::status(true)['message'], 'expired or was cancelled') !== false);
+    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active']));
+    check('reactivated in WHMCS: works again at the next check', License::status(true)['active'] === true && !throws(fn () => api('alice', 'dest_test', ['id' => $gid])));
+    Cron::enqueueDue(time());
+    check('...and the missed scheduled backup is queued', Queue::position('alice', 'backup', $gjob['id']) !== null);
+    @unlink("$T/data/queue.json");
+
+    // --- license service unreachable: the last answer counts for 7 days
+    $cfgFile = "$T/etc/config.json";
+    $cfgSaved = (string) file_get_contents($cfgFile);
+    file_put_contents($cfgFile, json_encode(['relay_url' => 'http://127.0.0.1:' . ($portRelay + 7)] + json_decode($cfgSaved, true)));
+    Config::reset();
+    $cache = json_decode((string) file_get_contents("$T/data/license-status.json"), true);
+    file_put_contents("$T/data/license-status.json", json_encode(['checked' => 0, 'verified' => time() - 86400] + $cache));
+    $ls = License::status(true);
+    check('service unreachable for a day: still active', $ls['active'] === true && $ls['error'] !== '');
+    $cache = json_decode((string) file_get_contents("$T/data/license-status.json"), true);
+    file_put_contents("$T/data/license-status.json", json_encode(['checked' => 0, 'verified' => time() - 8 * 86400] + $cache));
+    $ls = License::status(true);
+    check('service unreachable for 8 days: paused', $ls['active'] === false && $ls['status'] === 'Unverified');
+    file_put_contents($cfgFile, $cfgSaved);
+    Config::reset();
+    check('service back: active again', License::status(true)['active'] === true);
+
+    // --- activating again (reinstall, or a move after Reissue) retires the old server id
+    $oldSid = $lc['server_id'];
+    $oldSecret = $lc['server_secret'];
+    License::activate('GB-TEST-ACTIVE-1');
+    $lc = licenseCreds();
+    $r = relaySigned($oldSid, $oldSecret, ['action' => 'status']);
+    file_put_contents("$T/relaydata/servers/$oldSid.json", json_encode(['sid' => $oldSid, 'secret' => $oldSecret, 'key' => 'GB-TEST-ACTIVE-1', 'ip' => '127.0.0.1', 'hostname' => 'x', 'status' => 'Active', 'checked' => time(), 'verified' => time()]));
+    $r2 = relaySigned($oldSid, $oldSecret, ['action' => 'status']);
+    check('a retired server record that came back (race) is still refused', $r2['status'] === 403 && !is_file("$T/relaydata/servers/$oldSid.json"));
+    check('re-activation gives a new server id and retires the old one', $lc['server_id'] !== $oldSid && !is_file("$T/relaydata/servers/$oldSid.json") && $r['status'] === 403);
+    check('storage still works after re-activation (same client ids)', !throws(fn () => api('alice', 'dest_test', ['id' => $gid])));
+
+    // --- servers older than 1.8.0 (shared secret) keep signing in until the secret is removed
+    $nonce = Crypto::b64u(random_bytes(32));
+    $legacy = $nonce . '.' . Crypto::b64u(substr(hash_hmac('sha256', 'gcb-state|' . $nonce, $relaySecret, true), 0, 16));
+    $r = Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($legacy) . '&code=legacy-code');
+    $c1 = Net::http('POST', "http://127.0.0.1:$portRelay/claim.php", ['Content-Type: application/x-www-form-urlencoded'], http_build_query(['state' => $legacy]));
+    $c2 = Net::http('POST', "http://127.0.0.1:$portRelay/claim.php", ['Content-Type: application/x-www-form-urlencoded'], http_build_query(['state' => $legacy]));
+    check('legacy servers: code parked and claimed once', $r['status'] === 303 && strpos($c1['body'], 'legacy-code') !== false && strpos($c2['body'], 'pending') !== false);
+
+    // --- upgrading from 1.7: the client secrets leave this server's config.json, but only once licensed
+    rename("$T/etc/license.json", "$T/etc/license.hold");
+    file_put_contents($cfgFile, json_encode(json_decode($cfgSaved, true) + ['google_client_secret' => 'client-secret-x']));
+    ob_start();
+    Engine::main(['engine.php', 'init']);
+    ob_end_clean();
+    check('upgrade without a license keeps the old secrets (the old engine still needs them)', strpos((string) file_get_contents($cfgFile), 'client-secret-x') !== false);
+    rename("$T/etc/license.hold", "$T/etc/license.json");
+    file_put_contents($cfgFile, json_encode(json_decode($cfgSaved, true) + ['relay_secret' => 'x', 'google_client_secret' => 'client-secret-x', 'microsoft_client_secret' => 'client-secret-x', 'google_client_id' => 'gid']));
+    ob_start();
+    Engine::main(['engine.php', 'init']);
+    $initOut = (string) ob_get_clean();
+    $cfgNow = (string) file_get_contents($cfgFile);
+    check('upgrade removes the old client secrets from config.json', strpos($cfgNow, 'client-secret') === false && strpos($cfgNow, 'relay_secret') === false && strpos($cfgNow, 'relay_url') !== false && strpos($initOut, 'Removed') !== false);
+    Config::reset();
 
     // --- engine JSON layer
     $out = json_decode(Engine::api('alice', '{"action":"rm -rf","payload":{}}'), true);

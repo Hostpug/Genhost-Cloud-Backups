@@ -18,6 +18,12 @@ final class Cron
         }
         try {
             $now = time();
+            // Ask the license service every 6 hours (here, so the cPanel page rarely has to wait for it).
+            try {
+                License::status();
+            } catch (\Throwable $e) {
+                Log::internal($e, 'license');
+            }
             $missing = self::missingUsers();
             foreach (Store::users() as $user) {
                 if (!Sys::userExists($user)) {
@@ -102,6 +108,10 @@ final class Cron
     /** Put every due job on the queue. next_run moves forward at once, so a job is queued once per run. */
     public static function enqueueDue(int $now): void
     {
+        // Not licensed: nothing is queued. The jobs keep their times and run once the license is active again.
+        if (!License::active()) {
+            return;
+        }
         foreach (Store::users() as $user) {
             if (!Sys::userExists($user)) {
                 continue;

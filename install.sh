@@ -1,6 +1,8 @@
 #!/bin/bash
 # Gryphon Backup: installer for cPanel & WHM servers (Jupiter theme).
 # Run as root from the unpacked folder:  bash install.sh
+# It asks for the license key on the first install (or reads GRYPHON_LICENSE_KEY), and installs nothing
+# unless the key is active for this server's IP.
 # Running it again upgrades the code and keeps all settings, keys and customer data.
 set -euo pipefail
 
@@ -62,6 +64,22 @@ for f in "$SRC"/src/*.php "$SRC"/src/Dest/*.php "$SRC"/bin/engine.php; do
     "$PHP" -l "$f" >/dev/null || die "PHP syntax error in $f"
 done
 
+# --- License ---------------------------------------------------------------------------------
+# Activated with the engine from this folder, before anything is installed.
+"$PHP" "$SRC/bin/engine.php" check >/dev/null || die "The engine self-check failed (run: $PHP $SRC/bin/engine.php check)."
+"$PHP" "$SRC/bin/engine.php" init
+if [ -f "$ETC_DIR/license.json" ]; then
+    "$PHP" "$SRC/bin/engine.php" license-status || warn "The license is not active: customers see that backups are paused. Activate it again with: $PHP $APP_DIR/bin/engine.php license"
+else
+    KEY="${GRYPHON_LICENSE_KEY:-}"
+    if [ -z "$KEY" ] && [ -t 0 ]; then
+        read -r -p "License key: " KEY
+    fi
+    [ -n "$KEY" ] || die "A license key is needed. Run bash install.sh and enter it, or: GRYPHON_LICENSE_KEY=YOUR-KEY bash install.sh"
+    printf '%s\n' "$KEY" | "$PHP" "$SRC/bin/engine.php" license || die "The license was not activated (reason above), so nothing was installed."
+    unset KEY
+fi
+
 # --- Engine (root only) ------------------------------------------------------------------
 echo "Installing the engine to $APP_DIR"
 install -d -m 0700 -o root -g root "$APP_DIR" "$APP_DIR/src" "$APP_DIR/src/Dest" "$APP_DIR/bin"
@@ -74,6 +92,7 @@ install -m 0600 -o root -g root "$SRC/bin/engine.php" "$APP_DIR/bin/engine.php"
 "$PHP" "$APP_DIR/bin/engine.php" init
 chmod 0700 "$ETC_DIR" "$DATA_DIR"
 chmod 0600 "$ETC_DIR"/master.key "$ETC_DIR"/config.json
+[ ! -f "$ETC_DIR/license.json" ] || chmod 0600 "$ETC_DIR/license.json"
 
 # --- AdminBin (root side of the cPanel page) ---------------------------------------------
 echo "Installing the AdminBin to $ADMINBIN_DIR"
@@ -137,9 +156,8 @@ echo
 echo "Installed. cPanel users now see 'Gryphon Backup' under Files."
 echo
 echo "Next steps:"
-echo "  1. S3 and FTPS/SFTP work now."
-echo "  2. For Google Drive and OneDrive, fill in $ETC_DIR/config.json"
-echo "     (relay_url, relay_secret, google_*, microsoft_*). See README.md."
-echo "  3. To make it a paid extra, switch the feature 'Gryphon Backup' off in"
+echo "  1. Google Drive, OneDrive, S3, Bunny and FTPS/SFTP work now."
+echo "  2. To make it a paid extra, switch the feature 'Gryphon Backup' off in"
 echo "     WHM > Feature Manager for the plans that should not have it."
-echo "  4. BACK UP $ETC_DIR/master.key somewhere safe (not on this server)."
+echo "  3. BACK UP $ETC_DIR/master.key somewhere safe (not on this server)."
+echo "  4. License status at any time: $PHP $APP_DIR/bin/engine.php license-status"

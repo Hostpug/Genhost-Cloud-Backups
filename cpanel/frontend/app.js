@@ -252,6 +252,12 @@
     function render() {
         inline = null;
         root.textContent = '';
+        if (S.license && !S.license.active) {
+            // The server's license is not active: everything is paused, so show only why.
+            root.appendChild(renderHeader(false));
+            root.appendChild(el('div', { class: 'gcb-alert gcb-alert-error', role: 'alert', text: S.license.message }));
+            return;
+        }
         var setup = !S.destinations.length && !S.jobs.length;
         root.appendChild(renderHeader(!setup));
         root.appendChild(setup ? renderWelcome() : renderTabs());

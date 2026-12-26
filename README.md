@@ -29,9 +29,18 @@ bin/admin/Gryphon/Backup    (Perl, root)  ── clean env, JSON on stdin
    └─ cron      /etc/cron.d/gryphon-backup  → up to max_parallel workers take tasks from the queue
 ```
 
-Google/Microsoft sign-in goes through a tiny **relay** (two PHP files on one https site, e.g.
-`https://auth.gryphonbackup.com/`), because the providers need one fixed return address
-while every cPanel server has its own hostname.
+One small **license and sign-in service** (a few PHP files on one https site,
+`https://auth.gryphonbackup.com/`) serves every server:
+
+- **License.** Each server activates a license key once (the installer asks for it). The service checks
+  the key with the WHMCS Licensing Addon for the server's IP and gives the server its own id and secret
+  (`/etc/gryphon-backup/license.json`, root, 0600). It asks WHMCS again every 6 hours. While the license is
+  not Active (Suspended, Expired/Cancelled, Invalid), **everything stops**: no backups, restores or storage
+  changes, and cPanel users see a neutral "Backups are paused... contact your hosting provider". If the
+  service cannot be reached, the last Active answer counts for 7 days.
+- **Sign-in.** Google and Microsoft need one fixed return address while every server has its own hostname.
+  Only the service holds the Google/Microsoft **client secrets**: it swaps sign-in codes and refresh
+  tokens for access tokens for licensed servers, and never stores a token.
 
 ## Security model
 
@@ -44,7 +53,8 @@ while every cPanel server has its own hostname.
 | CloudLinux CageFS | For accounts in CageFS (`cagefsctl --user-status` = Enabled), everything that writes restored data (tar extraction, folders, copies) runs **inside the account's cage** with `cagefs_enter_user USER cmd args...`, which passes arguments as they are (no shell). Other accounts' folders do not exist in there, so a planted symlink leads nowhere. Backups read the home folder outside the cage (tar never follows links when reading) because the change lists sit in a root-owned folder the cage hides. Config `cagefs`: `auto` (default) or `off`. |
 | Untrusted SQL dumps | Never fed to the `mysql` client (it would run `\!`/`system`, `source` and `tee` written in the file). The dump is split into statements by the engine and each is sent as plain SQL over a connection with `LOAD DATA LOCAL` switched off, as a temporary MySQL user limited to the account's databases. |
 | A storage that sends endless data | Restore downloads stop at the listed size (+2%, at least 16 MB) and never go into the `min_free_bytes` reserve, so a customer's own server cannot fill the disk. |
-| Google/Microsoft passwords | Never seen. OAuth 2.0 code flow with **PKCE** on the provider's own page. The relay only holds the one-time code (15 min max, single use, HMAC-checked state); the code is useless without the verifier and client secret, which stay on the server. |
+| Google/Microsoft passwords | Never seen. OAuth 2.0 code flow with **PKCE** on the provider's own page. The service only parks the one-time code (15 min max, single use, state signed by the server that started the sign-in); only that server can collect it (signed request), and the code is useless without that server's PKCE verifier. |
+| License and sign-in service | Every request is signed with the server's own secret (HMAC-SHA256 over id, time and body; at most 5 minutes old) and must come from the IP the license was activated from, so a copied secret is useless elsewhere. Activating a license again retires the server that used it before. Client secrets never leave the service; tokens pass through it and are never stored. WHMCS answers count only when signed with the licensing secret (`md5hash`). Activation is limited to 10 tries an hour per IP. |
 | Google Drive access | `drive.file` scope: the app sees only the files and folder it created. OneDrive: `Files.ReadWrite.AppFolder` (its own app folder only). |
 | SSRF via customer-typed hosts | S3 endpoints and FTP hosts are resolved and refused if any address is private, loopback, link-local, reserved, CGNAT, IPv4-mapped/NAT64 to those, or one of this server's own IPs. The checked IP is pinned (`CURLOPT_RESOLVE`), so DNS rebinding cannot switch it. FTP PASV addresses are ignored. HTTPS only; redirects never followed. |
 | TLS | Always verified for S3, Google and Microsoft. FTPS requires TLS for login and data; only the customer can switch off certificate checks (for a self-signed server). |
@@ -66,30 +76,59 @@ Root can always decrypt (it has to, to upload on schedule); that is true of ever
 bash install.sh
 ```
 
-The installer checks the server, picks a PHP 8 with curl + openssl (cPanel's own PHP first),
-installs the engine, AdminBin, UAPI module, cPanel page, feature, cron and log rotation, and creates
-the master key and `config.json`. Re-running it upgrades and keeps all data.
+The installer asks for the **license key** (or reads `GRYPHON_LICENSE_KEY=... bash install.sh`) and
+installs nothing unless the key is active for this server's IP. Then it checks the server, picks a PHP 8
+with curl + openssl (cPanel's own PHP first), installs the engine, AdminBin, UAPI module, cPanel page,
+feature, cron and log rotation, and creates the master key and `config.json`. Re-running it upgrades and
+keeps all data (and the license).
+
+License commands (root):
+
+```bash
+PHP=/usr/local/cpanel/3rdparty/bin/php
+$PHP /usr/local/gryphon-backup/bin/engine.php license-status   # ask the service now
+$PHP /usr/local/gryphon-backup/bin/engine.php license          # activate again (asks for the key)
+```
+
+Moving a license to another server: click **Reissue** on the license in WHMCS, then activate it on the
+new server. The old server stops at its next check.
 
 **Back up `/etc/gryphon-backup/master.key` somewhere off the server.** Without it, saved logins
 cannot be read and customers must enter them again.
 
-S3, Bunny Storage and FTPS/SFTP work straight away. To sell it as an extra, switch the feature
+Google Drive, OneDrive, S3, Bunny Storage and FTPS/SFTP work straight away. To sell it as an extra, switch the feature
 **Gryphon Backup** off in WHM → Feature Manager for plans that should not have it.
 
 Uninstall: `bash uninstall.sh` (keeps data) or `bash uninstall.sh --purge` (erases logins and key).
 
-## Switching on Google Drive and OneDrive (once, for all servers)
+## The license and sign-in service (once, for all servers)
 
-### 1. Relay
-White-label: customers see the relay's domain in the address bar and your app name, logo, support
+### 1. WHMCS (Licensing Addon)
+1. WHMCS → Products/Services → a product for the plugin, module **Licensing**.
+2. Module settings: set a **Licensing Secret Key** (a long random value). Allow domain conflicts and
+   directory conflicts (servers send their hostname and `/usr/local/gryphon-backup`), but leave the
+   **IP** check on: the license is locked to the server's IP.
+3. Each order gets a license key; suspending, cancelling or terminating the service in WHMCS pauses
+   backups on that server within 6 hours.
+
+### 2. The service
+White-label: customers see the service's domain in the address bar and your app name, logo, support
 e-mail and policy links on Google's and Microsoft's consent screens. Use a neutral domain you own for
-all of them (relay, homepage, privacy policy, terms, support e-mail), never your hosting brand.
+all of them (service, homepage, privacy policy, terms, support e-mail), never your hosting brand.
 
 1. Make a folder on an https site you control, e.g. `https://auth.gryphonbackup.com/`, and upload
-   `relay/callback.php`, `relay/claim.php`, `relay/common.php`, `relay/.htaccess`.
-2. Copy `relay/config.sample.php` to `config.php` there (chmod 600). Set `secret` to the output of
-   `openssl rand -hex 32` and `storage` to a private folder **outside** the web root.
-3. The redirect URI for both providers is then `https://auth.gryphonbackup.com/callback.php`.
+   `relay/api.php`, `relay/register.php`, `relay/callback.php`, `relay/claim.php`, `relay/common.php`,
+   `relay/.htaccess`. Keep the site **DNS only** (not behind a proxy such as Cloudflare): licenses are
+   locked to the IP the service sees.
+2. Copy `relay/config.sample.php` to `config.php` there (chmod 600) and fill it in **on that server only**:
+   `storage` (a private folder **outside** the web root), `whmcs_verify_url`, `whmcs_secret` (the Licensing
+   Secret Key), and the Google and Microsoft client ids and secrets (below).
+3. The redirect URI for both providers is `https://auth.gryphonbackup.com/callback.php`.
+
+Upgrading from 1.7 (shared `relay_secret`): fill in the new `config.php` values first and keep `secret`, then
+upload the new files, then upgrade the servers one by one (each one asks for its license key once, and the
+installer removes the old client secrets from its `config.json`). When every server runs 1.8, remove
+`secret` from `config.php`. Saved Google Drive / OneDrive connections keep working (same client ids).
 
 ### 2. Google
 1. Google Cloud Console → new project with a neutral name (e.g. "Gryphon Backup") → enable **Google Drive API**.
@@ -106,19 +145,9 @@ all of them (relay, homepage, privacy policy, terms, support e-mail), never your
 3. API permissions (Microsoft Graph, delegated): `Files.ReadWrite.AppFolder`, `offline_access`, `openid`, `email`.
 4. Branding → complete **publisher verification** (Microsoft Partner ID), otherwise many company tenants block consent.
 
-### 4. Every cPanel server
-Edit `/etc/gryphon-backup/config.json`:
-
-```json
-{
-  "relay_url": "https://auth.gryphonbackup.com",
-  "relay_secret": "<same value as the relay's config.php>",
-  "google_client_id": "....apps.googleusercontent.com",
-  "google_client_secret": "...",
-  "microsoft_client_id": "...",
-  "microsoft_client_secret": "..."
-}
-```
+### 4. Other server settings
+`/etc/gryphon-backup/config.json` needs nothing for Google Drive and OneDrive any more (`relay_url` defaults
+to `https://auth.gryphonbackup.com`).
 
 Other settings (defaults in `src/Config.php`): `brand` (name in notification e-mails, default "Gryphon Backup"), `allow_plain_ftp` (false), `max_destinations` (5),
 `max_jobs` (5), `max_retention` (30), `max_parallel` (3: backups + restores + copies running at once on the server), `manual_runs_per_day` (3), `restores_per_day` (5),
@@ -235,10 +264,12 @@ How it stays safe (the archive is untrusted: the customer controls the storage):
 php tests/run.php
 ```
 
-167 checks: encryption and tamper detection, validation, the SSRF guard, AWS SigV4 against Amazon's
+324 checks: encryption and tamper detection, validation, the SSRF guard, AWS SigV4 against Amazon's
 published test vectors, schedules, log redaction, and end-to-end runs against a local fake S3 (signature
 checked, multipart), Google Drive (resumable, with a simulated mid-upload failure), OneDrive (upload
-session, no token on upload URL) and the real relay (forged state, double callback, single-use claim),
+session, no token on upload URL) and the real license and sign-in service against a fake WHMCS (activation, unsigned WHMCS answers,
+suspension stopping everything, the 7-day grace, signatures, replay, the IP lock, one server unable to
+collect another's sign-in, forged state, double callback, single-use claim),
 plus the Restore tab: live index, deleted files dropping off, re-index on re-add, and restores from a real
 pkgacct-style archive (files as the customer, temporary MySQL user, DEFINER removal, downloads from S3,
 Google Drive and OneDrive's pre-authorised URL).

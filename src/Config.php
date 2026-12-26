@@ -3,7 +3,7 @@ declare(strict_types=1);
 
 namespace Gryphon\Backup;
 
-/** Server settings from /etc/gryphon-backup/config.json (root, 0600: it holds the OAuth client secrets). */
+/** Server settings from /etc/gryphon-backup/config.json (root, 0600). */
 final class Config
 {
     private static ?array $data = null;
@@ -12,12 +12,8 @@ final class Config
     {
         return [
             'brand' => 'Gryphon Backup',
-            'relay_url' => '',
-            'relay_secret' => '',
-            'google_client_id' => '',
-            'google_client_secret' => '',
-            'microsoft_client_id' => '',
-            'microsoft_client_secret' => '',
+            // The license and sign-in service. The license key itself is in license.json (engine.php license).
+            'relay_url' => 'https://auth.gryphonbackup.com',
             'allow_plain_ftp' => false,
             'max_destinations' => 5,
             'max_jobs' => 5,
@@ -88,13 +84,6 @@ final class Config
     public static function bool(string $key): bool
     {
         return (bool) (self::all()[$key] ?? false);
-    }
-
-    public static function relayReady(): bool
-    {
-        $url = self::str('relay_url');
-        $ok = strncmp($url, 'https://', 8) === 0 || (Net::testMode() && strncmp($url, 'http://', 7) === 0);
-        return $ok && strlen(self::str('relay_secret')) >= 32;
     }
 
     public static function stagingDir(): string

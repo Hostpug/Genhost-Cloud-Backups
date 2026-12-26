@@ -1,4 +1,4 @@
-# Only the two endpoints are public.
+# Only the endpoints are public (api, register, callback, claim).
 Options -Indexes
 <FilesMatch "^(common|config|config\.sample)\.php$">
     Require all denied

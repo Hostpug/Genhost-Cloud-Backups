@@ -1,6 +1,6 @@
 <?php
 // Google / Microsoft send the browser here after the customer clicks Allow.
-// We only park the one-time code (useless without the server-side PKCE verifier and client secret),
+// We only park the one-time code (useless without the server's PKCE verifier and our client secret),
 // then redirect so the code does not stay in the address bar or browser history.
 declare(strict_types=1);
 
@@ -46,7 +46,7 @@ if (isset($_GET['done'])) {
 }
 
 $state = $_GET['state'] ?? null;
-if (!relay_state_ok($state)) {
+if (relay_state_server($state) === null) {
     http_response_code(400);
     relay_page(false, 'This sign-in link is not valid. Please start again from cPanel.');
 }

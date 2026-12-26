@@ -7,7 +7,7 @@ package Cpanel::API::GryphonBackup;
 use strict;
 use warnings;
 
-our $VERSION = '1.7.0';
+our $VERSION = '1.8.0';
 
 use Cpanel::AdminBin::Call ();
 use Cpanel::JSON           ();

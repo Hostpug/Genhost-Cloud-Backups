@@ -6,26 +6,28 @@ namespace Gryphon\Backup;
 /**
  * "Connect Google Drive / OneDrive" sign-in (OAuth 2.0 authorization code + PKCE).
  *
- * 1. start(): we create a random state and PKCE verifier (kept here, encrypted) and return the
- *    provider's sign-in URL. The customer signs in on Google's or Microsoft's own page.
- * 2. The provider sends the browser to the relay (one fixed https URL for all servers). The relay
- *    only checks that the state was signed by us and parks the one-time code for up to 15 minutes.
- * 3. poll(): this server claims the code from the relay and exchanges it directly with the provider.
- *    The code is useless without the PKCE verifier and client secret, which never leave this server,
- *    so the relay never sees a token. The refresh token is stored encrypted; access tokens live in memory only.
+ * 1. start(): we create a random state (signed with this server's license secret) and a PKCE verifier
+ *    (kept here, encrypted) and return the provider's sign-in URL. The customer signs in on Google's or
+ *    Microsoft's own page.
+ * 2. The provider sends the browser to the license service (one fixed https URL for all servers). It checks
+ *    that the state was signed by a registered server and parks the one-time code for up to 15 minutes.
+ * 3. poll(): this server asks the service (signed request) to swap the code for tokens. The service adds
+ *    the client secret, which only it holds, and does so only while the license is active. The code is
+ *    useless without this server's PKCE verifier. The refresh token is stored here, encrypted; access
+ *    tokens live in memory only. The service never stores a token.
  */
 final class OAuth
 {
-    private const STATE_RE = '/^[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{22}$/D';
+    private const STATE_RE = '/^[a-f0-9]{32}\.[A-Za-z0-9_-]{43}\.[A-Za-z0-9_-]{22}$/D';
     private const PENDING_TTL = 900;
 
     public static function ready(string $provider): bool
     {
-        if (!Config::relayReady()) {
+        try {
+            return License::active() && License::clientId($provider) !== '';
+        } catch (\RuntimeException $e) {
             return false;
         }
-        $p = $provider === 'gdrive' ? 'google' : 'microsoft';
-        return Config::str($p . '_client_id') !== '' && Config::str($p . '_client_secret') !== '';
     }
 
     private static function conf(string $provider): array
@@ -33,9 +35,7 @@ final class OAuth
         if ($provider === 'gdrive') {
             return [
                 'auth' => Endpoints::url('google_auth'),
-                'token' => Endpoints::url('google_token'),
-                'id' => Config::str('google_client_id'),
-                'secret' => Config::str('google_client_secret'),
+                'id' => License::clientId('gdrive'),
                 'scope' => 'openid email https://www.googleapis.com/auth/drive.file',
                 'extra' => ['access_type' => 'offline', 'prompt' => 'consent', 'include_granted_scopes' => 'false'],
             ];
@@ -43,24 +43,12 @@ final class OAuth
         if ($provider === 'onedrive') {
             return [
                 'auth' => Endpoints::url('ms_auth'),
-                'token' => Endpoints::url('ms_token'),
-                'id' => Config::str('microsoft_client_id'),
-                'secret' => Config::str('microsoft_client_secret'),
+                'id' => License::clientId('onedrive'),
                 'scope' => 'openid email offline_access Files.ReadWrite.AppFolder',
                 'extra' => ['prompt' => 'select_account', 'response_mode' => 'query'],
             ];
         }
         throw new UserError('Unknown storage provider.');
-    }
-
-    public static function redirectUri(): string
-    {
-        return rtrim(Config::str('relay_url'), '/') . '/callback.php';
-    }
-
-    public static function signNonce(string $nonce, string $secret): string
-    {
-        return Crypto::b64u(substr(hash_hmac('sha256', 'gcb-state|' . $nonce, $secret, true), 0, 16));
     }
 
     private static function pendingFile(string $state): string
@@ -71,6 +59,7 @@ final class OAuth
     /** @param array{label:string,folder:string,reconnect:?string} $meta */
     public static function start(string $user, string $provider, array $meta): array
     {
+        License::ensure();
         if (!self::ready($provider)) {
             throw new UserError('This storage provider is not set up on this server yet. Please contact support.');
         }
@@ -88,8 +77,7 @@ final class OAuth
         }
         $c = self::conf($provider);
         $verifier = Crypto::b64u(random_bytes(48));
-        $nonce = Crypto::b64u(random_bytes(32));
-        $state = $nonce . '.' . self::signNonce($nonce, Config::str('relay_secret'));
+        $state = License::newState();
         Fs::writeAtomic(self::pendingFile($state), json_encode([
             'user' => $user,
             'provider' => $provider,
@@ -99,7 +87,7 @@ final class OAuth
         ], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES));
         $q = [
             'client_id' => $c['id'],
-            'redirect_uri' => self::redirectUri(),
+            'redirect_uri' => License::redirectUri(),
             'response_type' => 'code',
             'scope' => $c['scope'],
             'state' => $state,
@@ -128,32 +116,19 @@ final class OAuth
                 @unlink($file);
                 throw new UserError('The sign-in took too long and expired. Please start again.');
             }
-            $r = Net::http('POST', rtrim(Config::str('relay_url'), '/') . '/claim.php', [
-                'Content-Type: application/x-www-form-urlencoded',
-                'Accept: application/json',
-            ], http_build_query(['state' => $state]), ['timeout' => 20, 'max_body' => 65536]);
-            $j = json_decode($r['body'], true);
-            if ($r['status'] !== 200 || !is_array($j)) {
-                throw new UserError('Could not reach the sign-in service. Please try again in a moment.');
-            }
-            if (($j['status'] ?? '') === 'pending') {
+            $verifier = Crypto::decrypt((string) $p['verifier'], 'gcb-oauth|' . $user);
+            [$code, $j] = License::call('exchange', ['state' => $state, 'verifier' => $verifier, 'provider' => (string) $p['provider']]);
+            if ($code === 200 && ($j['status'] ?? '') === 'pending') {
                 return ['status' => 'pending'];
             }
             @unlink($file);
-            if (($j['status'] ?? '') !== 'ok' || !is_string($j['code'] ?? null) || $j['code'] === '') {
+            if ($code === 200 && ($j['status'] ?? '') === 'error') {
                 $err = (string) preg_replace('/[^a-z_]/', '', (string) ($j['error'] ?? ''));
                 throw new UserError($err === 'access_denied'
                     ? 'Access was not allowed. Please try again and click Allow.'
                     : 'Sign-in did not complete' . ($err !== '' ? " ($err)" : '') . '. Please try again.');
             }
-            $c = self::conf((string) $p['provider']);
-            $verifier = Crypto::decrypt((string) $p['verifier'], 'gcb-oauth|' . $user);
-            $t = self::token($c, [
-                'grant_type' => 'authorization_code',
-                'code' => $j['code'],
-                'redirect_uri' => self::redirectUri(),
-                'code_verifier' => $verifier,
-            ]);
+            $t = self::tokenFrom($code, $j);
             if (!is_string($t['refresh_token'] ?? null) || $t['refresh_token'] === '') {
                 throw new UserError('The provider did not give long-term access. Remove this app from your account permissions, then connect again.');
             }
@@ -173,15 +148,14 @@ final class OAuth
     /** @return array{access_token:string,expires_in:int,refresh_token:?string} */
     public static function refresh(string $provider, string $refreshToken): array
     {
-        $c = self::conf($provider);
-        if ($c['id'] === '' || $c['secret'] === '') {
-            throw new UserError('This storage provider is no longer set up on this server. Please contact support.');
+        if ($provider !== 'gdrive' && $provider !== 'onedrive') {
+            throw new UserError('Unknown storage provider.');
         }
-        $params = ['grant_type' => 'refresh_token', 'refresh_token' => $refreshToken];
-        if ($provider === 'onedrive') {
-            $params['scope'] = $c['scope'];
-        }
-        $t = self::token($c, $params);
+        Log::addSecret($refreshToken);
+        $t = Net::retry(static function () use ($provider, $refreshToken): array {
+            [$code, $j] = License::call('refresh', ['provider' => $provider, 'refresh_token' => $refreshToken]);
+            return self::tokenFrom($code, $j);
+        });
         return [
             'access_token' => (string) $t['access_token'],
             'expires_in' => max(60, (int) ($t['expires_in'] ?? 3600)),
@@ -189,30 +163,35 @@ final class OAuth
         ];
     }
 
-    private static function token(array $c, array $params): array
+    /** Turn the license service's answer to exchange / refresh into tokens, or the right error. */
+    private static function tokenFrom(int $code, array $j): array
     {
-        $params += ['client_id' => $c['id'], 'client_secret' => $c['secret']];
-        Log::addSecret($c['secret']);
-        return Net::retry(static function () use ($c, $params): array {
-            $r = Net::http('POST', $c['token'], [
-                'Content-Type: application/x-www-form-urlencoded',
-                'Accept: application/json',
-            ], http_build_query($params, '', '&'), ['timeout' => 30, 'max_body' => 262144]);
-            $j = json_decode($r['body'], true);
-            if ($r['status'] >= 500 || $r['status'] === 429) {
-                throw new RetryableError('The sign-in provider is busy.');
-            }
-            if ($r['status'] !== 200 || !is_array($j) || !is_string($j['access_token'] ?? null)) {
-                $e = is_array($j) ? (string) preg_replace('/[^a-z_]/', '', (string) ($j['error'] ?? '')) : '';
-                if ($e === 'invalid_grant') {
-                    throw new ReauthRequired('Access to this storage was revoked or has expired. Please click Reconnect.');
-                }
-                throw new UserError('The provider refused the request' . ($e !== '' ? " ($e)" : '') . '.');
-            }
-            Log::addSecret($j['access_token']);
-            Log::addSecret(is_string($j['refresh_token'] ?? null) ? $j['refresh_token'] : null);
-            return $j;
-        });
+        $t = $j['token'] ?? null;
+        if ($code === 200 && ($j['status'] ?? '') === 'ok' && is_array($t) && is_string($t['access_token'] ?? null) && $t['access_token'] !== '') {
+            Log::addSecret($t['access_token']);
+            Log::addSecret(is_string($t['refresh_token'] ?? null) ? $t['refresh_token'] : null);
+            return $t;
+        }
+        $err = (string) preg_replace('/[^a-z_]/', '', (string) ($j['error'] ?? ''));
+        if ($code === 403) {
+            // The license is no longer active (or this server is no longer registered).
+            License::markStale();
+            $status = $err === 'license' ? (string) ($j['status'] ?? '') : 'Invalid';
+            throw new LicenseError(License::customerMessage($status));
+        }
+        if ($code === 502 || $code === 429 || $code >= 500 && $err !== 'not_configured') {
+            throw new RetryableError('The sign-in provider is busy.');
+        }
+        if ($err === 'not_configured') {
+            throw new UserError('This storage provider is not set up on this server yet. Please contact support.');
+        }
+        if ($err === 'invalid_grant') {
+            throw new ReauthRequired('Access to this storage was revoked or has expired. Please click Reconnect.');
+        }
+        if ($err === 'invalid_state') {
+            throw new UserError('This sign-in was not found or has expired. Please start again.');
+        }
+        throw new UserError('The provider refused the request' . ($err !== '' ? " ($err)" : '') . '.');
     }
 
     /** The account e-mail, for display only (the token came straight from the provider over TLS). */

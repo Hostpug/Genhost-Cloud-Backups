@@ -22,3 +22,8 @@ class RetryableError extends UserError
 class ReauthRequired extends UserError
 {
 }
+
+/** The server's license is not active: everything stops. The message is neutral (no product names). */
+class LicenseError extends UserError
+{
+}

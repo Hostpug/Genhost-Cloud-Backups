@@ -63,6 +63,22 @@ function bearer(): void
     }
 }
 
+// ------------------------------------------------------------------ WHMCS Licensing Addon verify.php
+// Statuses per key come from whmcs.json ("_down": true = WHMCS unreachable). "BadSig" = Active with a wrong md5hash.
+if ($path === '/whmcs/verify.php' && $method === 'POST') {
+    parse_str($body, $p);
+    $map = json_decode((string) @file_get_contents("$DATA/whmcs.json"), true) ?: [];
+    if (!empty($map['_down'])) {
+        out(500, 'down');
+    }
+    $key = (string) ($p['licensekey'] ?? '');
+    $st = (string) ($map[$key] ?? 'Invalid');
+    event('whmcs:' . $key . ':' . ($p['ip'] ?? '') . ':' . ($p['dir'] ?? ''));
+    $hash = $st === 'BadSig' ? md5('wrong') : md5(getenv('FAKE_WHMCS_SECRET') . ($p['check_token'] ?? ''));
+    $st = $st === 'BadSig' ? 'Active' : $st;
+    out(200, "<status>$st</status><message>" . ($st === 'Invalid' ? 'Domain Invalid' : '') . "</message><md5hash>$hash</md5hash>", ['Content-Type: text/xml']);
+}
+
 // ------------------------------------------------------------------ OAuth token endpoint
 if ($path === '/token' && $method === 'POST') {
     parse_str($body, $p);
@@ -70,7 +86,7 @@ if ($path === '/token' && $method === 'POST') {
         out(401, ['error' => 'invalid_client']);
     }
     if (($p['grant_type'] ?? '') === 'authorization_code') {
-        if (($p['code'] ?? '') !== 'good-code' || strlen((string) ($p['code_verifier'] ?? '')) < 43) {
+        if (($p['code'] ?? '') !== 'good-code' || strlen((string) ($p['code_verifier'] ?? '')) < 43 || substr((string) ($p['redirect_uri'] ?? ''), -13) !== '/callback.php') {
             out(400, ['error' => 'invalid_grant']);
         }
         $idt = 'x.' . rtrim(strtr(base64_encode(json_encode(['email' => 'customer@example.com'])), '+/', '-_'), '=') . '.y';

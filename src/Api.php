@@ -25,6 +25,11 @@ final class Api
         if (!Sys::hasFeature($user)) {
             throw new UserError('Gryphon Backup is not included in your hosting plan.');
         }
+        // Without an active license everything stops. The page still loads (to show why), and a
+        // waiting task can still be cancelled.
+        if ($action !== 'status' && $action !== 'queue_cancel') {
+            License::ensure();
+        }
         switch ($action) {
             case 'status':
                 return self::status($user);
@@ -77,7 +82,9 @@ final class Api
         foreach (array_slice($doc['history'], 0, 30) as $h) {
             $history[] = $h + ['started_text' => self::when((int) ($h['started'] ?? 0)), 'size_text' => !empty($h['size']) ? Runner::human((int) $h['size']) : ''];
         }
+        $lic = License::status();
         return [
+            'license' => ['active' => $lic['active'], 'message' => $lic['message']],
             'capabilities' => [
                 'gdrive' => OAuth::ready('gdrive'),
                 'onedrive' => OAuth::ready('onedrive'),

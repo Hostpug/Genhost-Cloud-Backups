@@ -171,6 +171,10 @@ final class Net
         if (!empty($opt['resolve'])) {
             curl_setopt($ch, CURLOPT_RESOLVE, $opt['resolve']);
         }
+        if (!empty($opt['ipv4'])) {
+            // The license is locked to one IP: always reach the license service over IPv4.
+            curl_setopt($ch, CURLOPT_IPRESOLVE, CURL_IPRESOLVE_V4);
+        }
         $ok = curl_exec($ch);
         if ($ok === false) {
             $err = curl_error($ch);
