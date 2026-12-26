@@ -61,6 +61,9 @@ $env = [
     'GCB_CMD_DD' => json_encode([$PHP, $fakes, 'dd']),
     'GCB_CMD_RM' => json_encode([$PHP, $fakes, 'rm']),
     'GCB_CMD_SH' => json_encode([$GNU . '/sh.exe']),
+    'GCB_CMD_CAGEFSCTL' => json_encode([$PHP, $fakes, 'cagefsctl']),
+    'GCB_CMD_CAGEFS_ENTER' => json_encode([$PHP, $fakes, 'cagefs_enter']),
+    'FAKE_CAGED' => 'alice',
     'FAKE_HOME_MAP' => "$T/home",
     'GCB_EP_GOOGLE_AUTH' => 'https://accounts.example/auth',
     'GCB_EP_GOOGLE_TOKEN' => "http://127.0.0.1:$portCloud/token",
@@ -739,6 +742,9 @@ try {
     check('a database of another account is not restored', strpos($mlog, 'IMPORT bob_x') === false && $rd['status'] === 'warning' && strpos($rd['message'], 'bob_x') !== false, $rd['message']);
     check('nothing is written into the home folder for a database restore', !glob("$T/home/alice/.gcb-restore-*"));
     check('files are extracted by tar running as the customer', (bool) preg_match('/^alice .*tar\S* (--force-local )?-xzf - -C/m', (string) file_get_contents("$T/fake/runuser.log")));
+    $cage = (string) @file_get_contents("$T/fake/cage.log");
+    check('CloudLinux: the restore runs inside the account\'s CageFS (cagefs_enter_user)', (bool) preg_match('/^alice .*tar\S* (--force-local )?-xzf - -C \./m', $cage), $cage);
+    check('CloudLinux: backups read the home folder outside the cage (tar --create via runuser)', strpos($cage, '--create') === false && strpos((string) file_get_contents("$T/fake/runuser.log"), '--create') !== false);
     check('restore staging cleaned up', count(glob("$T/staging/*")) === 0);
     check('restore shown in activity', strpos((string) (Store::read('alice')['history'][0]['label'] ?? ''), 'Restore: ' . $fullName) === 0);
     check('status shows the last restore', (api('alice', 'status')['restore']['name'] ?? '') === $fullName);

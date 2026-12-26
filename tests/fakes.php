@@ -76,6 +76,16 @@ switch ($tool) {
         echo json_encode(['result' => ['status' => 1, 'data' => [['database' => 'alice_wp'], ['database' => 'alice_shop'], ['database' => 'bad;name']]]]);
         exit(0);
 
+    case 'cagefsctl':
+        // cagefsctl --user-status USER: the accounts in FAKE_CAGED are in CageFS.
+        echo in_array($args[1] ?? '', explode(',', (string) getenv('FAKE_CAGED')), true) ? "Enabled\n" : "Disabled\n";
+        exit(0);
+
+    case 'cagefs_enter':
+        // cagefs_enter_user USER cmd...: logged, then run like runuser (falls through).
+        file_put_contents(getenv('FAKE_DATA') . '/cage.log', implode(' ', $args) . "\n", FILE_APPEND);
+        $args = array_merge(['-u', (string) ($args[0] ?? ''), '--'], array_slice($args, 1));
+        // no break
     case 'runuser':
         // runuser -u USER -- cmd...   (paths under /home/ are mapped into the test folder)
         if (($args[0] ?? '') !== '-u' || ($args[2] ?? '') !== '--') {

@@ -81,6 +81,10 @@ final class Sys
                 return [self::which(['/usr/sbin/sendmail', '/usr/lib/sendmail']), '-t', '-i'];
             case 'sh':
                 return ['/bin/sh'];
+            case 'cagefs_enter':
+                return [self::which(['/usr/sbin/cagefs_enter_user', '/sbin/cagefs_enter_user'])];
+            case 'cagefsctl':
+                return [self::which(['/usr/sbin/cagefsctl', '/sbin/cagefsctl'])];
             case 'setsid':
                 return [self::which(['/usr/bin/setsid', '/bin/setsid']), '-f'];
         }
@@ -192,18 +196,49 @@ final class Sys
         return ['code' => proc_close($proc), 'out' => $out, 'err' => $err];
     }
 
+    /** @var array<string,bool> */
+    private static array $cageCache = [];
+
+    /**
+     * Is this account inside CloudLinux CageFS? Then commands that write for the customer run
+     * inside its cage (cagefs_enter_user), where other accounts' folders do not exist at all.
+     */
+    public static function caged(string $user): bool
+    {
+        if (isset(self::$cageCache[$user])) {
+            return self::$cageCache[$user];
+        }
+        $mode = Config::str('cagefs');
+        $on = false;
+        if ($mode !== 'off') {
+            $tool = self::cmd('cagefsctl');
+            $enter = self::cmd('cagefs_enter');
+            $present = Net::testMode() ? getenv('GCB_CMD_CAGEFSCTL') !== false : (@is_executable($tool[0]) && @is_executable($enter[0]));
+            if ($present) {
+                $r = self::run(array_merge($tool, ['--user-status', $user]), null, null, 60);
+                $on = trim($r['out']) === 'Enabled';
+            }
+        }
+        return self::$cageCache[$user] = $on;
+    }
+
     /**
      * Run a command AS the cPanel user (never as root): whatever it reads or writes is limited
      * to what that account may touch. Used for everything that handles restored data.
+     * With CageFS (and $jail), it also runs inside the account's cage. cagefs_enter_user passes
+     * the command and its arguments as they are (no shell), stdin/stdout and the exit code too.
      * @param list<string> $argv
      * @return array{code:int,out:string,err:string}
      */
-    public static function asUser(string $user, array $argv, ?string $stdin = null, ?string $stdinFile = null, ?string $stdoutFile = null, bool $append = false): array
+    public static function asUser(string $user, array $argv, ?string $stdin = null, ?string $stdinFile = null, ?string $stdoutFile = null, bool $append = false, bool $jail = true): array
     {
         if (!self::userExists($user)) {
             throw new UserError('Unknown account.');
         }
-        return self::run(array_merge(Sys::lowPriority(), self::cmd('runuser'), ['-u', $user, '--'], $argv), $stdin, $stdoutFile, 0, ['HOME' => self::homedir($user)], $stdinFile, $append);
+        $as = $jail && self::caged($user)
+            ? array_merge(self::cmd('cagefs_enter'), [$user])
+            : array_merge(self::cmd('runuser'), ['-u', $user, '--']);
+        return self::run(array_merge(Sys::lowPriority(), $as, $argv), $stdin, $stdoutFile, 0, ['HOME' => self::homedir($user)], $stdinFile, $append);
     }
 
     /**

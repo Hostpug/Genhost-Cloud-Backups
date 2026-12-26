@@ -27,6 +27,8 @@ final class Config
             'restores_per_day' => 5,
             // Mailboxes larger than this are left out of backups (0 = never). 5 GB.
             'mail_skip_bytes' => 5368709120,
+            // CloudLinux: 'auto' runs restores inside the account's CageFS when it has one; 'off' never.
+            'cagefs' => 'auto',
             // Archive files (.zip, .tar.gz, .sql...) larger than this are left out (0 = never). 100 MB.
             'archive_skip_bytes' => 104857600,
             // What every backup leaves out. Replace the whole list here, or keep it and add to exclude_add.

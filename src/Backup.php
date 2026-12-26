@@ -200,7 +200,9 @@ final class Backup
             '--ignore-failed-read', '--warning=no-file-changed', '--warning=no-file-removed', '--warning=no-file-ignored',
         ], $inc, $exclude, $transform, ['--directory=' . $home, '.']);
         $before = $append ? (int) filesize($out) : 0;
-        $r = Sys::asUser($user, $argv, null, null, $out, $append);
+        // As the customer, but outside CageFS: tar only reads here (it never follows links) and must
+        // reach the change list in the root-owned snapshot folder, which the cage does not show.
+        $r = Sys::asUser($user, $argv, null, null, $out, $append, false);
         clearstatcache();
         // GNU tar: 0 = fine, 1 = some files changed while being read (still a valid archive).
         if (!in_array($r['code'], [0, 1], true) || !is_file($out) || (int) filesize($out) <= $before) {

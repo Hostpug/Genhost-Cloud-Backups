@@ -123,6 +123,7 @@ final class Engine
             echo "OpenSSL has no AES-256-GCM.\n";
             $ok = false;
         }
+        echo 'CloudLinux CageFS: ' . (@is_executable(Sys::cmd('cagefs_enter')[0]) ? 'yes (restores run inside each caged account\'s CageFS)' : 'not installed') . "\n";
         echo 'Database restore: ' . (extension_loaded('mysqli') ? 'yes' : 'no (the PHP mysqli extension is missing)') . "\n";
         if (extension_loaded('curl')) {
             echo 'SFTP support: ' . (\Gryphon\Backup\Dest\Ftp::sftpAvailable() ? 'yes' : 'no (curl has no SFTP, or ssh-keyscan is missing)') . "\n";
