@@ -121,6 +121,25 @@ Other settings (defaults in `src/Config.php`): `brand` (name in notification e-m
 `staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`, `sftp_key_type` (`auto`, `ed25519` or `rsa`),
 `mail_skip_bytes` (5 GB), `archive_skip_bytes` (100 MB), `exclude` (the standard list), `exclude_add` ([]).
 
+## Incremental backups (full and home-folder jobs)
+- Tick **Incremental** on a job: the first run is a normal full backup, then each run uploads only new
+  and changed home-folder files (GNU tar `--listed-incremental`). Databases and account settings are
+  saved in full every time. A new full backup starts every `full_every` days (3/7/14/30 in the form,
+  2-60 allowed), after 99 parts, or as soon as anything in the chain is missing.
+- Names tell the chain apart from the storage alone (also after re-adding the storage elsewhere):
+  `incr-full|homedir-USER-<full backup time>-<part 001..099>-<time>.tar.gz`. They never match
+  cPanel's `backup-*.tar.gz`, so a part is not mistaken for a complete account backup.
+- The change list lives in the customer's own `~/.backup-snapshots/` (never backed up) and is only
+  touched by commands running as the customer: root never reads a file the customer controls. Each run
+  works on a copy; the job only moves on to it after the upload worked. A missing or damaged list just
+  makes the next run a full backup.
+- Restore of a part: the full backup, then every part up to the chosen one, one file at a time (staging
+  space = the largest part). Into a new folder the result is exactly that day's state (files deleted
+  before it are removed again); into the original place files are only written, never deleted.
+  Databases come from the chosen part. "Copy to home folder" copies every file of the chain.
+- Retention keeps whole chains: newest first until at least "Backups to keep" restore points are kept,
+  so a few more may stay until the next chain is complete. A lock on any part keeps its chain.
+
 ## What backups leave out (full and home-folder backups)
 - **Standard list** (`exclude` in config.json, defaults in `src/Exclude.php`): `~/.trash`, `~/tmp/*`, caches
   (`.cache`, `.npm`, `.composer/cache`, `lscache`, `wp-content/cache`...), `error_log` files, cPanel and
@@ -211,6 +230,9 @@ session, no token on upload URL) and the real relay (forged state, double callba
 plus the Restore tab: live index, deleted files dropping off, re-index on re-add, and restores from a real
 pkgacct-style archive (files as the customer, temporary MySQL user, DEFINER removal, downloads from S3,
 Google Drive and OneDrive's pre-authorised URL).
+
+Incremental backups are covered in the main suite (chains, exact-state and merge restores, missing
+parts, lost change lists, chain retention, full-account parts with databases).
 
 SFTP key login: `php tests/sftp_key.php` (43 checks against a local SFTP server, needs Python with
 `paramiko`): made ed25519 and RSA keys, own OpenSSH and PEM keys with passphrases, switching login

@@ -503,6 +503,160 @@ try {
     } // GCB_SKIP_BUNNY
     putenv('FAKE_PKG_SIZE=1048576');
 
+    // --- Incremental backups (home folder and full account) on S3
+    $IH = "$T/home/alice";
+    $ls = static function (string $prefix): array {
+        global $T;
+        $out = [];
+        foreach (glob("$T/fake/s3/*") ?: [] as $f) {
+            $n = rawurldecode(basename($f));
+            if (strncmp($n, "$prefix/", strlen($prefix) + 1) === 0) {
+                $out[] = substr($n, strlen($prefix) + 1);
+            }
+        }
+        sort($out);
+        return $out;
+    };
+    $members = static function (string $prefix, string $name): array {
+        global $T;
+        $r = \GenHost\CloudBackup\Sys::run(array_merge(\GenHost\CloudBackup\Sys::cmd('tar'), ['-tzf', "$T/fake/s3/" . rawurlencode("$prefix/$name")]));
+        return array_values(array_filter(explode("\n", str_replace("\r", '', $r['out']))));
+    };
+    $snaps = static fn () => array_map('basename', glob("$IH/.backup-snapshots/*.snar") ?: []);
+    check('incremental names: parsed with their full backup and part number', (Catalog::parse('alice', 'incr-homedir-alice-20261226-020000-003-20261229-020000.tar.gz') ?? [])['seq'] === 3
+        && Catalog::parse('alice', 'incr-homedir-alice-20261226-020000-003-20261229-020000.tar.gz')['base'] === mktime(2, 0, 0, 12, 26, 2026));
+    check('incremental names: part 000, a part older than its base, or another account are refused', Catalog::parse('alice', 'incr-homedir-alice-20261226-020000-000-20261229-020000.tar.gz') === null
+        && Catalog::parse('alice', 'incr-homedir-alice-20261226-020000-001-20261225-020000.tar.gz') === null && Catalog::parse('alice', 'incr-homedir-bob-20261226-020000-001-20261229-020000.tar.gz') === null);
+    check('an incremental part never looks like a cPanel backup (restorepkg)', !preg_match('/^backup-/', Runner::incrName('alice', 'full', time(), 1, time())));
+
+    $ri = api('alice', 'dest_save', ['type' => 's3', 'label' => 'Incr S3', 'settings' => ['prefix' => 'inc'] + $s3['settings'], 'secrets' => ['access_key' => 'AKIDTESTKEY12345', 'secret_key' => 'test/Secret+Key=123']]);
+    $iid = $ri['destination']['id'];
+    check('job: incremental is refused for database backups (saved as normal)', empty(api('alice', 'job_save', ['label' => 'DB inc', 'destination_id' => $iid, 'backup_type' => 'databases', 'frequency' => 'daily', 'hour' => '3', 'retention' => '3', 'notify' => 'never', 'incremental' => true])['job']['incremental']));
+    foreach (Store::read('alice')['jobs'] as $jj) {
+        if ($jj['label'] === 'DB inc') {
+            api('alice', 'job_delete', ['id' => $jj['id']]);
+        }
+    }
+    check('job: full_every outside 2-60 is refused', throws(fn () => api('alice', 'job_save', ['label' => 'x', 'destination_id' => $iid, 'backup_type' => 'homedir', 'frequency' => 'daily', 'hour' => '3', 'retention' => '3', 'notify' => 'never', 'incremental' => true, 'full_every' => '1'])));
+    $ij = api('alice', 'job_save', ['label' => 'Inc home', 'destination_id' => $iid, 'backup_type' => 'homedir', 'frequency' => 'daily', 'hour' => '3', 'retention' => '3', 'notify' => 'never', 'incremental' => true, 'full_every' => '7'])['job'];
+    check('job: incremental saved with its interval', $ij['incremental'] === true && $ij['full_every'] === 7);
+    @mkdir("$IH/public_html/inc", 0777, true);
+    file_put_contents("$IH/public_html/inc/a.txt", 'v1');
+    file_put_contents("$IH/public_html/inc/b.txt", 'b');
+    Runner::run('alice', $ij['id'], true);
+    $jd = Store::read('alice')['jobs'][$ij['id']];
+    $f0 = $ls('inc');
+    check('1st run: a full backup (normal name)', ($jd['last_status'] ?? '') === 'success' && count($f0) === 1 && preg_match('/^homedir-alice-/', $f0[0]), json_encode([$f0, $jd['last_message'] ?? '']));
+    check('1st run: chain starts at part 0, change list in ~/.backup-snapshots', ($jd['chain']['seq'] ?? -1) === 0 && count($snaps()) === 1, json_encode([$jd['chain'] ?? null, $snaps()]));
+    check('the change list is never inside the backup', !preg_grep('#backup-snapshots#', $members('inc', $f0[0])));
+    sleep(1);
+    file_put_contents("$IH/public_html/inc/a.txt", 'v2');
+    unlink("$IH/public_html/inc/b.txt");
+    file_put_contents("$IH/public_html/inc/c.txt", 'c');
+    Runner::run('alice', $ij['id'], true);
+    $jd = Store::read('alice')['jobs'][$ij['id']];
+    $f1 = array_values(array_diff($ls('inc'), $f0));
+    check('2nd run: an incremental part, named after its full backup', count($f1) === 1 && preg_match('/^incr-homedir-alice-\d{8}-\d{6}-001-/', $f1[0]) && strpos($jd['last_message'], 'changes since the full backup') !== false, json_encode([$f1, $jd['last_message'] ?? '']));
+    $m1 = $members('inc', $f1[0] ?? 'x');
+    check('2nd run: only the changed and new files are in it', in_array('./public_html/inc/a.txt', $m1, true) && in_array('./public_html/inc/c.txt', $m1, true) && !in_array('./public_html/index.php', $m1, true), json_encode($m1));
+    check('2nd run: the old change list is gone, the new one kept', count($snaps()) === 1 && ($jd['chain']['seq'] ?? 0) === 1, json_encode($snaps()));
+    sleep(1);
+    Runner::run('alice', $ij['id'], true);
+    $f2 = array_values(array_diff($ls('inc'), $f0, $f1));
+    check('3rd run (nothing changed): part 002', count($f2) === 1 && strpos($f2[0], '-002-') !== false, json_encode($f2));
+
+    $il = api('alice', 'backups_list', ['dest_id' => $iid]);
+    $byName = array_column($il['files'], null, 'name');
+    check('Restore tab: parts are marked as changes with their part count', ($byName[$f1[0]]['incremental'] ?? false) === true && ($byName[$f1[0]]['parts'] ?? 0) === 2 && strpos($byName[$f1[0]]['type_text'], 'changes #1') !== false && ($byName[$f0[0]]['incremental'] ?? true) === false, json_encode($il['files']));
+    // Restore part 1 into a new folder: exactly that state (b.txt deleted, a.txt v2).
+    \GenHost\CloudBackup\Fs::rmTree("$IH/cloudbackup-restores");
+    $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f1[0]]['id'], 'mode' => 'restore', 'target' => 'new']);
+    Restore::run('alice', $rs['id']);
+    $rr = Store::read('alice')['restore'];
+    $dirs = glob("$IH/cloudbackup-restores/restore-*") ?: [];
+    $rd = $dirs ? $dirs[0] : 'x';
+    check('restore of a part into a new folder: full backup + changes applied', ($rr['status'] ?? '') === 'success' && strpos($rr['message'], '1 set of changes') !== false && @file_get_contents("$rd/public_html/inc/a.txt") === 'v2' && is_file("$rd/public_html/inc/c.txt") && is_file("$rd/public_html/index.php"), json_encode($rr));
+    check('...and a file deleted before that day is not there (exact state)', !file_exists("$rd/public_html/inc/b.txt"));
+    // Into the original place: written, never deleted.
+    file_put_contents("$IH/public_html/inc/a.txt", 'v3');
+    unlink("$IH/public_html/inc/c.txt");
+    file_put_contents("$IH/public_html/inc/new.txt", 'new since');
+    check('restore to the original place needs the confirmation', throws(fn () => api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f1[0]]['id'], 'mode' => 'restore', 'target' => 'original']), 'confirm'));
+    $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f1[0]]['id'], 'mode' => 'restore', 'target' => 'original', 'confirm' => true]);
+    Restore::run('alice', $rs['id']);
+    check('restore of a part to the original place: files back as they were', @file_get_contents("$IH/public_html/inc/a.txt") === 'v2' && is_file("$IH/public_html/inc/c.txt"), json_encode(Store::read('alice')['restore']));
+    check('...and newer files are left alone (nothing deleted)', is_file("$IH/public_html/inc/new.txt"));
+    // Copy to home folder: every file of the chain.
+    \GenHost\CloudBackup\Fs::rmTree("$IH/cloudbackup-restores");
+    $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f2[0]]['id'], 'mode' => 'download']);
+    Restore::run('alice', $rs['id']);
+    $copied = array_map('basename', glob("$IH/cloudbackup-restores/*.tar.gz") ?: []);
+    sort($copied);
+    check('copy of a part: the full backup and every part up to it', $copied === array_values(array_merge($f0, $f1, $f2)), json_encode($copied));
+    \GenHost\CloudBackup\Fs::rmTree("$IH/cloudbackup-restores");
+
+    // A missing part: restore refuses, and the next run starts a new full backup.
+    unlink("$T/fake/s3/" . rawurlencode("inc/" . $f1[0]));
+    $il = api('alice', 'backups_list', ['dest_id' => $iid]);
+    $byName = array_column($il['files'], null, 'name');
+    check('restore of a part after a missing part is refused', throws(fn () => Restore::run('alice', api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f2[0]]['id'], 'mode' => 'restore', 'target' => 'new'])['id'])) || strpos((string) (Store::read('alice')['restore']['message'] ?? ''), 'Part 1') !== false, json_encode(Store::read('alice')['restore']));
+    sleep(1);
+    Runner::run('alice', $ij['id'], true);
+    $f3 = array_values(array_diff($ls('inc'), $f0, $f1, $f2));
+    check('a part missing from the storage -> the next run is a new full backup', count($f3) === 1 && preg_match('/^homedir-alice-/', $f3[0]), json_encode([$f3, $ls('inc')]));
+    // Retention keeps whole chains: add 2 parts to the new chain (3 points), the old chain goes.
+    sleep(1);
+    Runner::run('alice', $ij['id'], true);
+    sleep(1);
+    Runner::run('alice', $ij['id'], true);
+    $now = $ls('inc');
+    check('retention removes the old chain as a whole (full backup and its parts)', !in_array($f0[0], $now, true) && !in_array($f2[0], $now, true) && in_array($f3[0], $now, true) && count($now) === 3, json_encode($now));
+    // A lost change list -> a new full backup, nothing breaks.
+    foreach (glob("$IH/.backup-snapshots/*.snar") ?: [] as $sf) {
+        unlink($sf);
+    }
+    sleep(1);
+    Runner::run('alice', $ij['id'], true);
+    $jd = Store::read('alice')['jobs'][$ij['id']];
+    check('change list deleted by the customer -> a new full backup', ($jd['last_status'] ?? '') === 'success' && ($jd['chain']['seq'] ?? -1) === 0 && preg_match('/Uploaded homedir-alice-/', $jd['last_message']), (string) ($jd['last_message'] ?? ''));
+    // Incremental switched off: normal full backups, change list removed.
+    api('alice', 'job_save', ['id' => $ij['id'], 'label' => 'Inc home', 'destination_id' => $iid, 'backup_type' => 'homedir', 'frequency' => 'daily', 'hour' => '3', 'retention' => '3', 'notify' => 'never', 'incremental' => false]);
+    sleep(1);
+    Runner::run('alice', $ij['id'], true);
+    $jd = Store::read('alice')['jobs'][$ij['id']];
+    check('incremental switched off: full backup, chain and change list dropped', ($jd['chain'] ?? null) === null && $snaps() === [], json_encode([$jd['chain'] ?? null, $snaps()]));
+
+    // Full account, incremental: account data and databases in every part, only changed home files.
+    $fj = api('alice', 'job_save', ['label' => 'Inc full', 'destination_id' => $iid, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '3', 'retention' => '10', 'notify' => 'never', 'incremental' => true, 'full_every' => '7'])['job'];
+    putenv('FAKE_PKG_SIZE=2000');
+    $before = $ls('inc');
+    Runner::run('alice', $fj['id'], true);
+    $g0 = array_values(array_diff($ls('inc'), $before));
+    check('full account, 1st run: a normal cPanel backup-*.tar.gz', count($g0) === 1 && preg_match('/^backup-.*_alice\.tar\.gz$/', $g0[0]), json_encode($g0));
+    sleep(1);
+    file_put_contents("$IH/public_html/inc/a.txt", 'v9');
+    Runner::run('alice', $fj['id'], true);
+    $g1 = array_values(array_diff($ls('inc'), $before, $g0));
+    $gm = $members('inc', $g1[0] ?? 'x');
+    check('full account, 2nd run: a part with the databases and only the changed home files', count($g1) === 1 && preg_match('/^incr-full-alice-/', $g1[0]) && in_array('cpmove-alice/mysql/alice_wp.sql', $gm, true) && in_array('cpmove-alice/homedir/public_html/inc/a.txt', $gm, true) && !in_array('cpmove-alice/homedir/public_html/index.php', $gm, true), json_encode([$g1, $gm]));
+    $il = api('alice', 'backups_list', ['dest_id' => $iid]);
+    $byName = array_column($il['files'], null, 'name');
+    file_put_contents("$T/fake/mysql.log", '');
+    $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$g1[0]]['id'], 'mode' => 'restore', 'target' => 'new', 'files' => true, 'databases' => true, 'confirm' => true]);
+    Restore::run('alice', $rs['id']);
+    $rr = Store::read('alice')['restore'];
+    $dirs = glob("$IH/cloudbackup-restores/restore-*") ?: [];
+    $rd = $dirs ? $dirs[0] : 'x';
+    check('full account part restored: files from the chain, databases from the part', in_array($rr['status'] ?? '', ['success', 'warning'], true) && @file_get_contents("$rd/public_html/inc/a.txt") === 'v9' && is_file("$rd/public_html/index.php") && strpos((string) file_get_contents("$T/fake/mysql.log"), 'IMPORT alice_wp') !== false, json_encode($rr));
+    $snapBefore = $snaps();
+    api('alice', 'job_delete', ['id' => $fj['id']]);
+    check('deleting an incremental job removes its change list', count($snaps()) === count($snapBefore) - 1, json_encode([$snapBefore, $snaps()]));
+    api('alice', 'job_delete', ['id' => $ij['id']]);
+    api('alice', 'dest_delete', ['id' => $iid]);
+    \GenHost\CloudBackup\Fs::rmTree("$IH/public_html/inc");
+    \GenHost\CloudBackup\Fs::rmTree("$IH/cloudbackup-restores");
+    putenv('FAKE_PKG_SIZE=1048576');
+
     // --- Restore tab: the list comes from the storage itself
     file_put_contents("$T/build/notes.txt", 'x');
     @mkdir("$T/build/cpmove-alice/homedir/public_html", 0777, true);

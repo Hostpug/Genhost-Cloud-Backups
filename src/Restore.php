@@ -3,6 +3,8 @@ declare(strict_types=1);
 
 namespace GenHost\CloudBackup;
 
+use GenHost\CloudBackup\Dest\Destination;
+
 /**
  * Restores one backup from a storage into the customer's own account.
  *
@@ -92,7 +94,8 @@ final class Restore
             }
             $dest = Factory::build($user, $rec);
             $file = null;
-            foreach (Catalog::scan($user, (string) $task['dest_id'], $dest) as $f) {
+            $all = Catalog::scan($user, (string) $task['dest_id'], $dest);
+            foreach ($all as $f) {
                 if ($f['id'] === $task['file_id'] && $f['name'] === $task['name']) {
                     $file = $f;
                 }
@@ -100,10 +103,13 @@ final class Restore
             if ($file === null) {
                 throw new UserError('This backup is no longer in the storage.');
             }
+            // An incremental part needs its full backup and every earlier part.
+            $chain = Catalog::chain($all, $file);
 
             $staging = Config::stagingDir();
             Fs::ensureDir($staging);
-            $need = Config::int('min_free_bytes') + 2 * (int) ($file['size'] ?? 0);
+            // Parts are fetched one at a time, so the largest one decides the space needed.
+            $need = Config::int('min_free_bytes') + 2 * max(array_map(static fn ($f) => (int) ($f['size'] ?? 0), $chain));
             $free = @disk_free_space($staging);
             if ($free !== false && $free < $need) {
                 Log::error("Not enough staging space to restore for $user: need $need, free $free");
@@ -111,18 +117,21 @@ final class Restore
             }
             $work = $staging . '/' . $user . '-restore-' . bin2hex(random_bytes(4));
             Fs::ensureDir($work);
-            $archive = $work . '/archive' . (substr($file['name'], -3) === '.gz' ? '.tar.gz' : '.tar');
-            $dest->download($file['id'], $archive);
-            clearstatcache();
-            if (!is_file($archive) || filesize($archive) === 0) {
-                throw new UserError('The backup file downloaded empty.');
-            }
-
             if ($task['mode'] === 'download') {
-                $message = self::copyToHome($user, $archive, $file['name']);
+                $copied = [];
+                foreach ($chain as $part) {
+                    $archive = self::fetch($dest, $part, $work);
+                    $copied[] = self::copyToHome($user, $archive, $part['name']);
+                    @unlink($archive);
+                }
+                $message = count($chain) === 1 ? $copied[0]
+                    : 'Copied the ' . count($chain) . ' files of this incremental backup (the full backup first, then each set of changes) into cloudbackup-restores in your home folder. Extract them in that order.';
                 $status = 'success';
-            } else {
+            } elseif (count($chain) === 1) {
+                $archive = self::fetch($dest, $file, $work);
                 [$status, $message] = self::restoreArchive($user, $task, $file, $archive, $work);
+            } else {
+                [$status, $message] = self::restoreChain($user, $task, $chain, $dest, $work);
             }
         } catch (ReauthRequired $e) {
             $message = $e->getMessage();
@@ -156,6 +165,114 @@ final class Restore
             Log::info("restore $user/$id $status: $message");
             Mailer::notify($user, $label, $status, $message);
         }
+    }
+
+    /** Download one backup file into the work folder. */
+    private static function fetch(Destination $dest, array $file, string $work): string
+    {
+        $archive = $work . '/archive' . (substr($file['name'], -3) === '.gz' ? '.tar.gz' : '.tar');
+        @unlink($archive);
+        $dest->download($file['id'], $archive);
+        clearstatcache();
+        if (!is_file($archive) || filesize($archive) === 0) {
+            throw new UserError('The backup file ' . $file['name'] . ' downloaded empty.');
+        }
+        return $archive;
+    }
+
+    /**
+     * Restore an incremental backup: its full backup, then each set of changes in order, into the
+     * same place. Into a new folder the result is exactly the state of that day (files deleted
+     * before it are removed again, GNU tar --incremental). Into the original locations nothing is
+     * ever deleted, only written. Databases come from the chosen (newest) part.
+     * @param list<array> $chain
+     * @return array{0:string,1:string}
+     */
+    private static function restoreChain(string $user, array $task, array $chain, Destination $dest, string $work): array
+    {
+        $last = $chain[count($chain) - 1];
+        $parts = [];
+        $problems = [];
+        $infos = [];
+        $into = null;
+        $filesState = '';
+        if (!empty($task['files'])) {
+            $into = self::targetDir($user, (string) $task['target']);
+            if ($into === null) {
+                return ['failed', 'Nothing was restored: the restore folder could not be created.'];
+            }
+        }
+        foreach ($chain as $i => $part) {
+            $isLast = $i === count($chain) - 1;
+            if (empty($task['files']) && !$isLast) {
+                continue;
+            }
+            $archive = self::fetch($dest, $part, $work);
+            $gz = substr($archive, -3) === '.gz';
+            $layout = self::layout($part['type'], $archive, $gz, $work);
+            if (!empty($task['files'])) {
+                if ($layout['files'] === null) {
+                    $problems[] = 'part ' . ($i + 1) . ' has no website files';
+                } else {
+                    [$state, $text, $problem] = self::restoreFiles($user, $archive, $gz, $layout['files'], (string) $task['target'], $work, $into, $task['target'] !== 'original' && self::gnuTar());
+                    if ($state === 'failed') {
+                        $problems[] = 'part ' . ($i + 1) . ': ' . $problem;
+                        @unlink($archive);
+                        $filesState = 'failed';
+                        break;
+                    }
+                    if ($problem !== '') {
+                        $problems[] = 'part ' . ($i + 1) . ': ' . $problem;
+                    }
+                    $filesState = 'ok';
+                }
+            }
+            if ($isLast && !empty($task['databases'])) {
+                if (!$layout['sql']) {
+                    $infos[] = 'this backup contains no databases, so there were none to restore';
+                } else {
+                    [$done, $failed, $notes] = self::restoreDatabases($user, $archive, $gz, $layout['sql'], $work);
+                    if ($done) {
+                        $parts[] = 'databases restored: ' . implode(', ', $done);
+                    }
+                    foreach ($failed as $db => $why) {
+                        $problems[] = "database $db: $why";
+                    }
+                    $parts = array_merge($parts, $notes);
+                }
+            }
+            @unlink($archive);
+        }
+        if ($filesState === 'ok') {
+            array_unshift($parts, 'website files restored into ' . $into['where']);
+        }
+        $what = 'the full backup of ' . date('j M Y, H:i', (int) $chain[0]['t']) . ' and ' . (count($chain) - 1) . ' set' . (count($chain) === 2 ? '' : 's') . ' of changes';
+        if (!$parts && $problems) {
+            return ['failed', 'Nothing was restored: ' . implode('; ', array_merge($problems, $infos)) . '.'];
+        }
+        $msg = 'Restored ' . $last['name'] . ' (' . $what . '): ' . implode('; ', array_merge($parts, $infos)) . '.';
+        if ($problems) {
+            return ['warning', $msg . ' Problems: ' . implode('; ', $problems) . '.'];
+        }
+        return ['success', $msg];
+    }
+
+    /**
+     * The folder files are restored into: the home folder, or a new folder in cloudbackup-restores.
+     * @return array{dir:string,where:string}|null
+     */
+    private static function targetDir(string $user, string $target): ?array
+    {
+        $home = Sys::homedir($user);
+        if ($target === 'original') {
+            return ['dir' => $home, 'where' => 'your home folder (original locations)'];
+        }
+        $into = self::userDir($user) . '/restore-' . date('Ymd-His');
+        $r = Sys::asUser($user, array_merge(Sys::cmd('mkdir'), ['-p', $into]));
+        if ($r['code'] !== 0) {
+            return null;
+        }
+        return ['dir' => $into, 'where' => substr($into, strlen($home) + 1)];
     }
 
     /** Copy the downloaded archive into ~/cloudbackup-restores/ as the customer. */
@@ -311,20 +428,14 @@ final class Restore
     /**
      * @return array{0:string,1:string,2:string} state (ok|partial|failed), what was done, problem text
      */
-    private static function restoreFiles(string $user, string $archive, bool $gz, array $files, string $target, string $work): array
+    private static function restoreFiles(string $user, string $archive, bool $gz, array $files, string $target, string $work, ?array $dir = null, bool $exact = false): array
     {
-        $home = Sys::homedir($user);
-        if ($target === 'original') {
-            $into = $home;
-            $where = 'your home folder (original locations)';
-        } else {
-            $into = self::userDir($user) . '/restore-' . date('Ymd-His');
-            $r = Sys::asUser($user, array_merge(Sys::cmd('mkdir'), ['-p', $into]));
-            if ($r['code'] !== 0) {
-                return ['failed', '', 'the restore folder could not be created'];
-            }
-            $where = substr($into, strlen($home) + 1);
+        $dir = $dir ?? self::targetDir($user, $target);
+        if ($dir === null) {
+            return ['failed', '', 'the restore folder could not be created'];
         }
+        $into = $dir['dir'];
+        $where = $dir['where'];
         $source = $archive;
         $z = $gz;
         if ($files['nested'] !== null) {
@@ -342,6 +453,10 @@ final class Restore
             // lscache, are managed by the web server and the account may not change them.
             $argv[] = '--no-overwrite-dir';
             $argv[] = '--warning=no-timestamp';
+            if ($exact) {
+                // Only ever into a new, empty restore folder: also remove what was deleted between parts.
+                $argv[] = '--listed-incremental=/dev/null';
+            }
         }
         if ($files['member'] !== null) {
             $argv[] = '--strip-components=' . $files['strip'];

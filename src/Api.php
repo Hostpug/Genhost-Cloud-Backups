@@ -210,6 +210,8 @@ final class Api
             'monthday' => $j['schedule']['monthday'],
             'schedule_text' => Schedule::describe($j['schedule']),
             'retention' => $j['retention'],
+            'incremental' => !empty($j['incremental']),
+            'full_every' => (int) ($j['full_every'] ?? 7),
             'enabled' => !empty($j['enabled']),
             'notify' => $j['notify'] ?? 'failure',
             'state' => $running ? 'running' : ($queued ? 'queued' : ''),
@@ -565,8 +567,10 @@ final class Api
         $retention = Validate::int($p['retention'] ?? null, 1, max(1, Config::int('max_retention')), 'number of backups to keep');
         $enabled = Validate::bool($p['enabled'] ?? true);
         $notify = Validate::enum($p['notify'] ?? 'failure', ['failure', 'always', 'never'], 'e-mail setting');
+        $incremental = in_array($type, Backup::INCREMENTAL_TYPES, true) && Validate::bool($p['incremental'] ?? false);
+        $fullEvery = $incremental ? Validate::int($p['full_every'] ?? 7, 2, 60, 'days between full backups') : 7;
 
-        $job = Store::update($user, static function (array &$doc) use ($id, $label, $destId, $type, $freq, $hour, $weekday, $monthday, $retention, $enabled, $notify): array {
+        $job = Store::update($user, static function (array &$doc) use ($id, $label, $destId, $type, $freq, $hour, $weekday, $monthday, $retention, $enabled, $notify, $incremental, $fullEvery): array {
             if (!isset($doc['destinations'][$destId])) {
                 throw new UserError('Please choose a saved storage destination.');
             }
@@ -587,6 +591,9 @@ final class Api
             $doc['jobs'][$id] = [
                 'id' => $id, 'label' => $label, 'destination_id' => $destId, 'backup_type' => $type,
                 'schedule' => $schedule, 'retention' => $retention, 'enabled' => $enabled, 'notify' => $notify,
+                'incremental' => $incremental, 'full_every' => $fullEvery,
+                // The runner checks on every run whether this chain still fits the job.
+                'chain' => is_array($old['chain'] ?? null) ? $old['chain'] : null,
                 'next_run' => $enabled ? Schedule::next($schedule, time()) : null,
                 'created' => $old['created'] ?? time(), 'updated' => time(),
                 'state' => $old['state'] ?? null, 'queued_at' => $old['queued_at'] ?? null,
@@ -605,13 +612,18 @@ final class Api
         if (Runner::isRunning($user, $id)) {
             throw new UserError('This job is running now. Please wait until it finishes.');
         }
-        Store::update($user, static function (array &$doc) use ($id): void {
+        $snap = Store::update($user, static function (array &$doc) use ($id): string {
             if (!isset($doc['jobs'][$id])) {
                 throw new UserError('Backup job not found.');
             }
+            $snap = (string) ($doc['jobs'][$id]['chain']['snap'] ?? '');
             unset($doc['jobs'][$id]);
+            return $snap;
         });
         Queue::cancel($user, 'backup', $id);
+        if ($snap !== '') {
+            Backup::dropSnapshot($user, $snap);
+        }
         return ['message' => 'Backup job deleted. Backups already uploaded stay in your storage.'];
     }
 
@@ -674,7 +686,10 @@ final class Api
                 'note' => (string) ($m['note'] ?? ''),
                 'locked' => !empty($m['locked']),
                 'id' => $f['id'], 'name' => $f['name'], 'type' => $f['type'],
-                'type_text' => Backup::LABELS[$f['type']] ?? $f['type'],
+                'type_text' => (Backup::LABELS[$f['type']] ?? $f['type']) . (($f['seq'] ?? 0) > 0 ? ' (changes #' . $f['seq'] . ')' : ''),
+                'incremental' => ($f['seq'] ?? 0) > 0,
+                'parts' => ($f['seq'] ?? 0) + 1,
+                'base_text' => ($f['base'] ?? null) !== null ? self::when((int) $f['base']) : '',
                 'time_text' => self::when((int) $f['t']),
                 'size_text' => is_int($f['size'] ?? null) ? Runner::human($f['size']) : '',
             ];

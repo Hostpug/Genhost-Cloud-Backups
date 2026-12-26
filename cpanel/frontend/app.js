@@ -405,7 +405,7 @@
                 el('span', { class: 'gcb-icobox gcb-icobox-sm' }, icon(d ? kindOf(d) : 'logo')),
                 el('div', { class: 'gcb-row-main' },
                     el('div', { class: 'gcb-row-title' }, el('strong', { text: j.label }), state, j.enabled ? null : statusPill('idle', 'Paused')),
-                    el('div', { class: 'gcb-row-meta', text: j.backup_type_text + ' \u2192 ' + j.destination_label + ' \u00b7 ' + j.schedule_text + ' \u00b7 keeps ' + j.retention }),
+                    el('div', { class: 'gcb-row-meta', text: j.backup_type_text + (j.incremental ? ', incremental (full every ' + j.full_every + ' days)' : '') + ' \u2192 ' + j.destination_label + ' \u00b7 ' + j.schedule_text + ' \u00b7 keeps ' + j.retention }),
                     el('div', { class: 'gcb-row-meta' },
                         j.last_run_text ? 'Last run: ' + j.last_run_text : '',
                         j.next_run_text ? (j.last_run_text ? ' \u00b7 ' : '') + 'Next run: ' + j.next_run_text : ''),
@@ -676,9 +676,10 @@
         var form = el('form', { class: 'gcb-form', novalidate: true },
             el('div', { class: 'gcb-restore-file' }, el('span', { class: 'gcb-icobox gcb-icobox-sm' }, icon(kindOf(d))),
                 el('div', {}, el('strong', { text: f.type_text + ' \u00b7 ' + f.time_text }), el('span', { class: 'gcb-mono gcb-muted', text: f.name + (f.size_text ? ' (' + f.size_text + ')' : '') }))),
+            f.incremental ? el('div', { class: 'gcb-note' }, icon('info'), el('span', { text: 'This is an incremental backup. The restore uses the full backup of ' + f.base_text + ' and then ' + (f.parts - 1) + ' set' + (f.parts === 2 ? '' : 's') + ' of changes, up to this one. Into a new folder you get the files exactly as they were at this time; back in the original place, files are only written, never deleted.' })) : null,
             full ? el('div', { class: 'gcb-field' }, el('span', { class: 'gcb-field-label', text: 'What to restore' }), filesBox, dbBox) : null,
             where, dbNote, confirm,
-            full ? el('div', { class: 'gcb-note' }, icon('info'), el('span', { text: 'E-mail accounts, DNS zones and cPanel settings are not changed here. For a complete account restore, contact support: this file is in cPanel\u2019s own backup format.' })) : null,
+            full && !f.incremental ? el('div', { class: 'gcb-note' }, icon('info'), el('span', { text: 'E-mail accounts, DNS zones and cPanel settings are not changed here. For a complete account restore, contact support: this file is in cPanel\u2019s own backup format.' })) : null,
             el('div', { class: 'gcb-form-actions' }, btn('Cancel', '', function () { dlg.close(); }), b));
         form.addEventListener('change', sync);
         var dlg = modal('Restore backup', form);
@@ -694,7 +695,10 @@
     }
 
     function copyToHome(d, f) {
-        confirmBox('Copy this backup to your home folder?', f.name + (f.size_text ? ' (' + f.size_text + ')' : '') + ' will be saved in ~/cloudbackup-restores. It uses disk space in your account; you can download it with File Manager.', 'Copy to home folder', 'primary', function () {
+        var what = f.incremental
+            ? 'This incremental backup needs ' + f.parts + ' files: the full backup of ' + f.base_text + ' and each set of changes up to this one. All of them will be saved in ~/cloudbackup-restores. They use disk space in your account; you can download them with File Manager.'
+            : f.name + (f.size_text ? ' (' + f.size_text + ')' : '') + ' will be saved in ~/cloudbackup-restores. It uses disk space in your account; you can download it with File Manager.';
+        confirmBox('Copy this backup to your home folder?', what, 'Copy to home folder', 'primary', function () {
             return api('restore_start', { dest_id: d.id, file_id: f.id, mode: 'download' }).then(function (r) { toast(r.message); load(); });
         });
     }
@@ -953,21 +957,36 @@
         var freqSel = select('frequency', [['daily', 'Every day'], ['weekly', 'Every week'], ['monthly', 'Every month']], j ? j.frequency : 'daily');
         var wdField = field('Day of the week', select('weekday', DAYS.map(function (n, i) { return [i, n]; }), j ? j.weekday : 0));
         var mdField = field('Day of the month', select('monthday', mdays, j ? j.monthday : 1));
-        function sync() { wdField.style.display = freqSel.value === 'weekly' ? '' : 'none'; mdField.style.display = freqSel.value === 'monthly' ? '' : 'none'; }
+        var typeSel = select('backup_type', types, j ? j.backup_type : 'full');
+        var incBox = checkbox('incremental', 'Incremental: after a full backup, upload only what changed', j ? j.incremental : false);
+        var everyField = field('New full backup every', select('full_every', [[3, '3 days'], [7, '7 days'], [14, '14 days'], [30, '30 days']], j ? j.full_every : 7));
+        var incHelp = el('small', { class: 'gcb-help', text: 'Each run uploads only new and changed files, so backups are faster and use much less space. Databases and account settings are still saved in full every time. A restore uses the full backup plus the changes up to the day you pick.' });
+        var incRow = el('div', { class: 'gcb-field gcb-inc' }, incBox, incHelp);
+        function sync() {
+            wdField.style.display = freqSel.value === 'weekly' ? '' : 'none';
+            mdField.style.display = freqSel.value === 'monthly' ? '' : 'none';
+            var canInc = typeSel.value !== 'databases';
+            incRow.style.display = canInc ? '' : 'none';
+            everyField.style.display = canInc && incBox.querySelector('input').checked ? '' : 'none';
+        }
         freqSel.addEventListener('change', sync);
+        typeSel.addEventListener('change', sync);
+        incBox.querySelector('input').addEventListener('change', sync);
         var form = el('form', { class: 'gcb-form', novalidate: true },
             first ? el('div', { class: 'gcb-note gcb-note-ok' }, el('span', { text: 'Storage connected. Now choose what to back up and when.' })) : null,
             field('Job name', input('label', j ? j.label : 'Daily backup', { maxlength: 60 })),
             el('div', { class: 'gcb-grid' },
-                field('What to back up', select('backup_type', types, j ? j.backup_type : 'full'),
+                field('What to back up', typeSel,
                     'Full account includes files, databases, e-mail and settings, in cPanel\u2019s backup format.'),
                 field('Where to send it', select('destination_id', S.destinations.map(function (d) { return [d.id, d.label + ' (' + KIND_NAMES[kindOf(d)] + ')']; }), j ? j.destination_id : (presetDest || '')))),
             el('div', { class: 'gcb-grid' },
                 field('How often', freqSel),
                 field('Start time (server time)', select('hour', hours, j ? j.hour : 2), 'The exact minute is picked for you to spread the load.')),
             el('div', { class: 'gcb-grid' }, wdField, mdField),
+            incRow,
+            el('div', { class: 'gcb-grid' }, everyField),
             el('div', { class: 'gcb-grid' },
-                field('Backups to keep', input('retention', j ? j.retention : 7, { type: 'number', min: 1, max: S.limits.max_retention }), 'Older backups made by this job are deleted from your storage. Max ' + S.limits.max_retention + '.'),
+                field('Backups to keep', input('retention', j ? j.retention : 7, { type: 'number', min: 1, max: S.limits.max_retention }), 'Older backups made by this job are deleted from your storage. Max ' + S.limits.max_retention + '. Incremental: a full backup and its changes are kept or removed together.'),
                 field('E-mail me', select('notify', [['failure', 'Only when a backup fails'], ['always', 'After every backup'], ['never', 'Never']], j ? j.notify : 'failure'))),
             el('div', { class: 'gcb-field' }, checkbox('enabled', 'Job is active (runs on schedule)', j ? j.enabled : true)),
             el('div', { class: 'gcb-form-actions' }, first ? btn('Later', '', function () { dlg.close(); }) : null, b));

@@ -41,6 +41,15 @@ final class Runner
         }
     }
 
+    /**
+     * Name of an incremental part: incr-TYPE-USER-<full backup time>-<part no.>-<time>.tar.gz.
+     * It never matches cPanel's backup-*.tar.gz pattern, so nobody feeds a part alone to restorepkg.
+     */
+    public static function incrName(string $user, string $type, int $base, int $seq, int $time): string
+    {
+        return 'incr-' . $type . '-' . $user . '-' . date('Ymd-His', $base) . '-' . sprintf('%03d', $seq) . '-' . date('Ymd-His', $time) . '.tar.gz';
+    }
+
     /** Names used by version 1.0.0 (job id inside the name); still cleaned up by retention. */
     public static function ownPattern(string $user, string $jobId): string
     {
@@ -79,6 +88,8 @@ final class Runner
         $message = '';
         $size = 0;
         $job = null;
+        $snapNext = null;
+        $committed = false;
         try {
             $slot = self::acquireSlot();
             $start = time();
@@ -120,12 +131,44 @@ final class Runner
             $work = $staging . '/' . $user . '-' . $jobId . '-' . bin2hex(random_bytes(4));
             Fs::ensureDir($work);
 
-            $archive = Backup::create($user, (string) $job['backup_type'], $work, $doc);
+            // Incremental jobs: a new full backup, or the changes since the last run of this chain.
+            $type = (string) $job['backup_type'];
+            $incrOn = !empty($job['incremental']) && in_array($type, Backup::INCREMENTAL_TYPES, true);
+            $oldChain = is_array($job['chain'] ?? null) ? $job['chain'] : null;
+            $incr = null;
+            $base = $start;
+            $seq = 0;
+            if ($incrOn) {
+                if ($oldChain !== null && self::chainUsable($oldChain, $type, (string) $destRec['id'], (int) ($job['full_every'] ?? 7), $start, $dest, $user)) {
+                    $base = (int) $oldChain['base'];
+                    $seq = (int) $oldChain['seq'] + 1;
+                    $incr = ['next' => Backup::snapPath($user, $jobId, $base, $seq), 'prev' => (string) $oldChain['snap']];
+                } else {
+                    $incr = ['next' => Backup::snapPath($user, $jobId, $start, 0), 'prev' => null];
+                }
+                $snapNext = $incr['next'];
+            }
+            $archive = Backup::create($user, $type, $work, $doc, $incr);
+            if (!$archive['incremental']) {
+                $base = $start;
+                $seq = 0;
+            }
             $size = (int) filesize($archive['path']);
-            $name = self::remoteName($user, (string) $job['backup_type'], $start, $archive['ext']);
+            $name = $seq > 0 ? self::incrName($user, $type, $base, $seq, $start) : self::remoteName($user, $type, $start, $archive['ext']);
             $dest->upload($archive['path'], $name);
             Fs::rmTree($work);
             $work = null;
+            $chain = $incrOn ? ['dest' => (string) $destRec['id'], 'type' => $type, 'base' => $base, 'seq' => $seq, 'snap' => (string) $snapNext, 't' => $start] : null;
+            Store::update($user, static function (array &$doc) use ($jobId, $chain): void {
+                if (isset($doc['jobs'][$jobId])) {
+                    $doc['jobs'][$jobId]['chain'] = $chain;
+                }
+            });
+            $committed = true;
+            // The change list this run started from is not needed any more.
+            if ($oldChain !== null && ($oldChain['snap'] ?? '') !== '' && $oldChain['snap'] !== $snapNext) {
+                Backup::dropSnapshot($user, (string) $oldChain['snap']);
+            }
 
             // Remember every file this job uploaded: retention only ever deletes files on this list,
             // so a customer's own backup-*.tar.gz files in the same folder are never touched.
@@ -160,7 +203,9 @@ final class Runner
                 Log::warn("catalog after run $user/$jobId: " . $e->getMessage());
             }
             $status = 'success';
-            $message = "Uploaded $name (" . self::human($size) . ')';
+            $message = $seq > 0
+                ? "Uploaded the changes since the full backup of " . date('j M Y, H:i', $base) . ": $name (" . self::human($size) . ')'
+                : "Uploaded $name (" . self::human($size) . ')';
             if ($deleted > 0) {
                 $message .= ", removed $deleted old backup" . ($deleted === 1 ? '' : 's');
             }
@@ -186,6 +231,10 @@ final class Runner
             if ($work !== null) {
                 Fs::rmTree($work);
             }
+            if ($snapNext !== null && !$committed) {
+                // The upload did not happen: the next run starts again from the previous list.
+                Backup::dropSnapshot($user, $snapNext);
+            }
             if ($slot !== null) {
                 flock($slot, LOCK_UN);
                 fclose($slot);
@@ -210,6 +259,48 @@ final class Runner
                 Mailer::notify($user, (string) $job['label'], $status, $message);
             }
         }
+    }
+
+    /** Highest part number in one chain; then a new full backup starts anyway. */
+    public const MAX_CHAIN = 99;
+
+    /**
+     * May the next run add to this chain? Not when the storage, type or full-backup interval
+     * changed, the chain is long enough, or any part (or its full backup) left the storage.
+     */
+    private static function chainUsable(array $chain, string $type, string $destId, int $fullEvery, int $now, Destination $dest, string $user): bool
+    {
+        if (($chain['dest'] ?? '') !== $destId || ($chain['type'] ?? '') !== $type || (string) ($chain['snap'] ?? '') === '') {
+            return false;
+        }
+        $base = (int) ($chain['base'] ?? 0);
+        $seq = (int) ($chain['seq'] ?? 0);
+        // 30 minutes of slack, so "every 7 days" really makes the new full backup on day 7.
+        if ($seq >= self::MAX_CHAIN || $now - $base >= max(1, $fullEvery) * 86400 - 1800) {
+            return false;
+        }
+        $have = [];
+        $full = false;
+        foreach ($dest->listFiles() as $f) {
+            $p = Catalog::parse($user, (string) $f['name']);
+            if ($p === null || $p['type'] !== $type) {
+                continue;
+            }
+            if ($p['base'] === null && $p['t'] === $base) {
+                $full = true;
+            } elseif ($p['base'] === $base) {
+                $have[$p['seq']] = true;
+            }
+        }
+        if (!$full) {
+            return false;
+        }
+        for ($i = 1; $i <= $seq; $i++) {
+            if (!isset($have[$i])) {
+                return false;
+            }
+        }
+        return true;
     }
 
     /**
@@ -248,11 +339,40 @@ final class Runner
                     }
                 }
             }
-            $mine = array_values(array_filter($mine, static fn ($f) => !isset($locked[$f['name']])));
-            usort($mine, static fn ($a, $b) => $b['t'] <=> $a['t']);
-            foreach (array_slice($mine, max(1, $keep)) as $old) {
-                $dest->delete($old['id']);
-                $deletedNames[] = $old['name'];
+            // Incremental parts belong to their full backup: a chain is kept or deleted as a whole,
+            // and a lock on any part keeps the whole chain (a part cannot be restored without the rest).
+            $groups = [];
+            foreach ($mine as $f) {
+                $p = Catalog::parse($user, $f['name']);
+                $key = $p === null ? 'n:' . $f['name'] : $p['type'] . ':' . ($p['base'] ?? $p['t']);
+                $f['seq'] = $p['seq'] ?? 0;
+                $groups[$key][] = $f;
+            }
+            $list = [];
+            foreach ($groups as $g) {
+                $list[] = [
+                    'files' => $g,
+                    'newest' => max(array_column($g, 't')),
+                    'locked' => (bool) array_filter($g, static fn ($f) => isset($locked[$f['name']])),
+                ];
+            }
+            usort($list, static fn ($a, $b) => $b['newest'] <=> $a['newest']);
+            // Keep whole chains, newest first, until at least $keep restore points are kept.
+            $kept = 0;
+            foreach ($list as $g) {
+                if ($g['locked']) {
+                    continue;
+                }
+                if ($kept < max(1, $keep)) {
+                    $kept += count($g['files']);
+                    continue;
+                }
+                // Newest part first, the full backup last: an interrupted clean-up never leaves parts without their base.
+                usort($g['files'], static fn ($a, $b) => $b['seq'] <=> $a['seq']);
+                foreach ($g['files'] as $old) {
+                    $dest->delete($old['id']);
+                    $deletedNames[] = $old['name'];
+                }
             }
             return [count($deletedNames), '', $deletedNames];
         } catch (UserError $e) {

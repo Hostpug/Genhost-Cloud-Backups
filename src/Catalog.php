@@ -19,11 +19,23 @@ final class Catalog
     private const MAX = 500;
 
     /**
-     * @return array{type:string,t:int}|null the backup type and time encoded in the name
+     * The backup type and time encoded in the name. Incremental parts also carry the time of
+     * their full backup ("base") and their place in the chain ("seq", 1 = first change set),
+     * so a chain can be put together again from the storage alone.
+     * @return array{type:string,t:int,base:?int,seq:int}|null
      */
     public static function parse(string $user, string $name): ?array
     {
         $u = preg_quote($user, '/');
+        if (preg_match('/^incr-(full|homedir)-' . $u . '-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})-(\d{3})-(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.tar\.gz$/D', $name, $m)) {
+            $base = self::at($m[1], (int) $m[2], (int) $m[3], (int) $m[4], (int) $m[5], (int) $m[6], (int) $m[7]);
+            $at = self::at($m[1], (int) $m[9], (int) $m[10], (int) $m[11], (int) $m[12], (int) $m[13], (int) $m[14]);
+            $seq = (int) $m[8];
+            if ($base === null || $at === null || $seq < 1 || $at['t'] < $base['t']) {
+                return null;
+            }
+            return ['type' => $m[1], 't' => $at['t'], 'base' => $base['t'], 'seq' => $seq];
+        }
         if (preg_match('/^backup-(\d{1,2})\.(\d{1,2})\.(\d{4})_(\d{2})-(\d{2})-(\d{2})_' . $u . '\.tar(\.gz)?$/D', $name, $m)) {
             return self::at('full', (int) $m[3], (int) $m[1], (int) $m[2], (int) $m[4], (int) $m[5], (int) $m[6]);
         }
@@ -42,7 +54,43 @@ final class Catalog
         if (!checkdate($mo, $d, $y) || $h > 23 || $mi > 59 || $s > 59) {
             return null;
         }
-        return ['type' => $type, 't' => (int) mktime($h, $mi, $s, $mo, $d, $y)];
+        return ['type' => $type, 't' => (int) mktime($h, $mi, $s, $mo, $d, $y), 'base' => null, 'seq' => 0];
+    }
+
+    /**
+     * The files a restore of $file needs, oldest first: the full backup and every change set up
+     * to $file. Throws when a part is missing (then the chain cannot be restored completely).
+     * @param list<array{id:string,name:string,type:string,t:int,size:?int,base?:?int,seq?:int}> $files
+     * @return list<array>
+     */
+    public static function chain(array $files, array $file): array
+    {
+        $base = $file['base'] ?? null;
+        if ($base === null) {
+            return [$file];
+        }
+        $full = null;
+        $parts = [];
+        foreach ($files as $f) {
+            if ($f['type'] !== $file['type']) {
+                continue;
+            }
+            if (($f['base'] ?? null) === null && $f['t'] === $base) {
+                $full = $f;
+            } elseif (($f['base'] ?? null) === $base && ($f['seq'] ?? 0) >= 1 && $f['seq'] <= $file['seq']) {
+                $parts[$f['seq']] = $f;
+            }
+        }
+        if ($full === null) {
+            throw new UserError('The full backup this incremental backup depends on is no longer in the storage, so it cannot be restored.');
+        }
+        for ($i = 1; $i <= (int) $file['seq']; $i++) {
+            if (!isset($parts[$i])) {
+                throw new UserError("Part $i of this incremental backup chain is missing from the storage, so it cannot be restored completely.");
+            }
+        }
+        ksort($parts);
+        return array_merge([$full], array_values($parts));
     }
 
     /**
@@ -71,7 +119,7 @@ final class Catalog
                 continue;
             }
             $size = $f['size'] ?? ($sizes[$f['name']] ?? null);
-            $files[] = ['id' => (string) $f['id'], 'name' => (string) $f['name'], 'type' => $p['type'], 't' => $p['t'], 'size' => is_int($size) ? $size : null];
+            $files[] = ['id' => (string) $f['id'], 'name' => (string) $f['name'], 'type' => $p['type'], 't' => $p['t'], 'size' => is_int($size) ? $size : null, 'base' => $p['base'], 'seq' => $p['seq']];
         }
         usort($files, static fn ($a, $b) => $b['t'] <=> $a['t'] ?: strcmp($a['name'], $b['name']));
         $files = array_slice($files, 0, self::MAX);

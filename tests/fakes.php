@@ -122,13 +122,23 @@ switch ($tool) {
         exit(0);
 
     case 'dd':
+        $in = STDIN;
+        foreach ($args as $a) {
+            if (strncmp($a, 'if=', 3) === 0) {
+                $in = @fopen(substr($a, 3), 'rb');
+                if (!$in) {
+                    fwrite(STDERR, "dd: cannot open input\n");
+                    exit(1);
+                }
+            }
+        }
         foreach ($args as $a) {
             if (strncmp($a, 'of=', 3) === 0) {
                 $out = @fopen(substr($a, 3), 'wb');
                 if (!$out) {
                     exit(1);
                 }
-                stream_copy_to_stream(STDIN, $out);
+                stream_copy_to_stream($in, $out);
                 fclose($out);
                 exit(0);
             }

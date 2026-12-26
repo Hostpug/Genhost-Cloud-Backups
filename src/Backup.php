@@ -16,27 +16,89 @@ namespace GenHost\CloudBackup;
  *
  * Both file archives leave out caches, logs, backups of backups and big archive files (see
  * Exclude), and the mailbox contents when they are larger than mail_skip_bytes.
+ *
+ * Incremental jobs (full and homedir): the home folder part uses GNU tar's change list
+ * (--listed-incremental). The list lives in the customer's own ~/.backup-snapshots and is only
+ * ever touched by commands running AS THE CUSTOMER, so root never reads a file they control.
+ * Each run copies the previous list to a new file first; the job only moves on to the new list
+ * once the upload worked, so a failed run never makes the next one skip changes. If the
+ * previous list is missing or unreadable, the run quietly becomes a new full backup.
  */
 final class Backup
 {
     public const TYPES = ['full', 'homedir', 'databases'];
     public const LABELS = ['full' => 'Full account', 'homedir' => 'Website files (home folder)', 'databases' => 'MySQL databases'];
+    public const INCREMENTAL_TYPES = ['full', 'homedir'];
+    /** Folder in the customer's home for the change lists of incremental jobs. Never backed up. */
+    public const SNAP_DIR = '.backup-snapshots';
 
-    /** @return array{path:string,ext:string,notes:list<string>,mail_bytes:?int,mail_skipped:bool} */
-    public static function create(string $user, string $type, string $work, array $doc = []): array
+    /** Where a job's change list for one chain step lives (job id, full backup time, part no.). */
+    public static function snapPath(string $user, string $jobId, int $base, int $seq): string
     {
+        return Sys::homedir($user) . '/' . self::SNAP_DIR . '/' . Validate::id($jobId, 'job') . '-' . date('Ymd-His', $base) . '-' . $seq . '.snar';
+    }
+
+    /**
+     * @param array{next:string,prev:?string}|null $incr change list to write, and the one to start from (null = full)
+     * @return array{path:string,ext:string,notes:list<string>,mail_bytes:?int,mail_skipped:bool,incremental:bool}
+     */
+    public static function create(string $user, string $type, string $work, array $doc = [], ?array $incr = null): array
+    {
+        if ($incr !== null && !in_array($type, self::INCREMENTAL_TYPES, true)) {
+            $incr = null;
+        }
+        $snap = null;
+        $incremental = false;
+        if ($incr !== null) {
+            $incremental = self::prepareSnapshot($user, $incr['next'], $incr['prev']);
+            $snap = $incr['next'];
+        }
         switch ($type) {
             case 'full':
-                return self::full($user, $work, $doc);
+                return self::full($user, $work, $doc, $snap) + ['incremental' => $incremental];
             case 'homedir':
-                return self::homedir($user, $work, $doc);
+                return self::homedir($user, $work, $doc, $snap) + ['incremental' => $incremental];
             case 'databases':
-                return self::databases($user, $work) + ['notes' => [], 'mail_bytes' => null, 'mail_skipped' => false];
+                return self::databases($user, $work) + ['notes' => [], 'mail_bytes' => null, 'mail_skipped' => false, 'incremental' => false];
         }
         throw new UserError('Unknown backup type.');
     }
 
-    private static function full(string $user, string $work, array $doc): array
+    /**
+     * Get the change list for this run ready, as the customer. True when it starts from the
+     * previous list (an incremental run), false when it starts empty (a full backup).
+     */
+    private static function prepareSnapshot(string $user, string $next, ?string $prev): bool
+    {
+        $r = Sys::asUser($user, array_merge(Sys::cmd('mkdir'), ['-p', '-m', '700', dirname($next)]));
+        if ($r['code'] !== 0) {
+            Log::warn("snapshot folder for $user: " . substr($r['err'], -300));
+            throw new UserError('The folder ~/' . self::SNAP_DIR . ' could not be created in your home folder. Please check that your account has free disk space.');
+        }
+        Sys::asUser($user, array_merge(Sys::cmd('rm'), ['-f', $next]));
+        if ($prev === null) {
+            return false;
+        }
+        $r = Sys::asUser($user, array_merge(Sys::cmd('dd'), ['if=' . $prev, 'of=' . $next, 'bs=1M', 'status=none']));
+        if ($r['code'] === 0) {
+            return true;
+        }
+        Log::info("previous change list for $user not usable, making a full backup: " . substr($r['err'], -200));
+        Sys::asUser($user, array_merge(Sys::cmd('rm'), ['-f', $next]));
+        return false;
+    }
+
+    /** Remove a change list, as the customer. */
+    public static function dropSnapshot(string $user, string $path): void
+    {
+        try {
+            Sys::asUser($user, array_merge(Sys::cmd('rm'), ['-f', $path]));
+        } catch (\Throwable $e) {
+            Log::warn("drop snapshot $user: " . $e->getMessage());
+        }
+    }
+
+    private static function full(string $user, string $work, array $doc, ?string $snap = null): array
     {
         $r = Sys::run(array_merge(Sys::lowPriority(), Sys::cmd('pkgacct'), ['--skiphomedir', $user, $work]), null, Sys::devNull(), 0, ['HOME' => '/root']);
         if ($r['code'] !== 0) {
@@ -79,26 +141,31 @@ final class Backup
         unlink($best);
         // A second gzip member: gzip and tar read both as one stream.
         $ex = Exclude::forAccount($user, $doc);
-        self::homeTar($user, $out, $ex['args'], ['--transform=s,^\./,' . $prefix . '/homedir/,S', '--transform=s,^\.$,' . $prefix . '/homedir,S'], true);
+        self::homeTar($user, $out, $ex['args'], ['--transform=s,^\./,' . $prefix . '/homedir/,S', '--transform=s,^\.$,' . $prefix . '/homedir,S'], true, $snap);
         return ['path' => $out, 'ext' => 'tar.gz', 'notes' => $ex['notes'], 'mail_bytes' => $ex['mail_bytes'], 'mail_skipped' => $ex['mail_skipped']];
     }
 
-    private static function homedir(string $user, string $work, array $doc): array
+    private static function homedir(string $user, string $work, array $doc, ?string $snap = null): array
     {
         $out = $work . '/homedir.tar.gz';
         $ex = Exclude::forAccount($user, $doc);
-        self::homeTar($user, $out, $ex['args'], [], false);
+        self::homeTar($user, $out, $ex['args'], [], false, $snap);
         return ['path' => $out, 'ext' => 'tar.gz', 'notes' => $ex['notes'], 'mail_bytes' => $ex['mail_bytes'], 'mail_skipped' => $ex['mail_skipped']];
     }
 
     /** tar | gzip of the home folder AS THE CUSTOMER, written (or appended) to $out by root. */
-    private static function homeTar(string $user, string $out, array $exclude, array $transform, bool $append): void
+    private static function homeTar(string $user, string $out, array $exclude, array $transform, bool $append, ?string $snap = null): void
     {
         $home = Sys::homedir($user);
+        $inc = [];
+        if ($snap !== null) {
+            // --no-check-device: a remount or moved disk must not make every file look changed.
+            $inc = ['--listed-incremental=' . $snap, '--no-check-device'];
+        }
         $argv = array_merge(Sys::cmd('tar'), [
             '--create', '--gzip', '--file=-',
             '--ignore-failed-read', '--warning=no-file-changed', '--warning=no-file-removed', '--warning=no-file-ignored',
-        ], $exclude, $transform, ['--directory=' . $home, '.']);
+        ], $inc, $exclude, ['--exclude=./' . self::SNAP_DIR], $transform, ['--directory=' . $home, '.']);
         $before = $append ? (int) filesize($out) : 0;
         $r = Sys::asUser($user, $argv, null, null, $out, $append);
         clearstatcache();
