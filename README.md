@@ -157,7 +157,7 @@ installer removes the old client secrets from its `config.json`). When every ser
 `/etc/gryphon-backup/config.json` needs nothing for Google Drive and OneDrive any more (`relay_url` defaults
 to `https://auth.gryphonbackup.com`).
 
-Other settings (defaults in `src/Config.php`): `brand` (name in notification e-mails, default "Gryphon Backup"), `allow_plain_ftp` (false), `max_destinations` (5),
+Other settings (defaults in `src/Config.php`): `allow_plain_ftp` (false), `max_destinations` (5),
 `max_jobs` (5), `max_retention` (30), `max_parallel` (3: backups + restores + copies running at once on the server), `manual_runs_per_day` (3), `restores_per_day` (5),
 `staging_dir` (`/home/.gryphon-backup`), `min_free_bytes` (2 GB), `notify_from`, `sftp_key_type` (`auto`, `ed25519` or `rsa`),
 `mail_skip_bytes` (5 GB), `archive_skip_bytes` (100 MB), `exclude` (the standard list), `exclude_add` ([]), `speedtest_bytes`
@@ -223,6 +223,12 @@ Uploaded file names:
 - Databases: `mysql-USER-YYYY-MM-DD_HH-MM-SS.tar.gz`
 
 Retention deletes only the files this job uploaded (they are recorded per job), so backups the customer put in the same folder by hand are never deleted.
+
+### Notification e-mails
+Sent from the account's contact address setting through the local sendmail, as "Backup Notifications"
+<`notify_from`, or cpanel@ the server's hostname>. They carry no brand or product name, so they suit any
+host or reseller: subject "Backup completed: Nightly" (or "Restore failed: …", "Copy to home folder
+completed: …"), then the account, time and details.
 
 ### The cPanel page
 Tabs in the style of cPanel's own pages, with six sections: **Overview** (health, last and next backup, recent activity), **Backup

@@ -1110,7 +1110,7 @@
             el('div', { class: 'gcb-grid' },
                 field('Region (Hostname)', select('host', regions, s.host || 'storage.bunnycdn.com'), 'Must match the Hostname on the FTP & API Access page.'),
                 field('Folder in the zone (optional)', input('folder', d ? s.folder : 'cpanel-backups', { maxlength: 255 }))),
-            el('div', { class: 'gcb-note' }, icon('shield'), el('span', { text: 'Your backups are stored in your own Bunny account. You manage its billing and settings; ' + (S.brand || 'we') + ' does not keep a copy. If the Bunny account is closed or unpaid, Bunny may delete the backups.' })),
+            el('div', { class: 'gcb-note' }, icon('shield'), el('span', { text: 'Your backups are stored in your own Bunny account. You manage its billing and settings; no other copy is kept. If the Bunny account is closed or unpaid, Bunny may delete the backups.' })),
             el('div', { class: 'gcb-form-actions' }, b));
         var dlg = openView(d ? 'Edit Bunny Storage' : 'Connect Bunny Storage', form, null, 'bunny');
         submitForm(form, b, 'Testing the connection\u2026', function (v) {

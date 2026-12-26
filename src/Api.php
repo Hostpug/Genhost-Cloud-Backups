@@ -122,7 +122,6 @@ final class Api
                 'max_parallel' => max(1, Config::int('max_parallel')),
                 'note_length' => self::NOTE_MAX,
             ],
-            'brand' => Config::str('brand'),
             'timezone' => date_default_timezone_get(),
             'server_time' => date('d M Y, H:i'),
             'destinations' => $dests,

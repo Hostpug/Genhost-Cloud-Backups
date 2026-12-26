@@ -469,6 +469,14 @@ try {
     check('uploaded file has full size', $mine && filesize("$T/fake/s3/" . rawurlencode(reset($mine))) >= 3 * 1048576);
     check('staging folder cleaned up', count(glob("$T/staging/*")) === 0);
     check('e-mail sent to contact address', strpos((string) @file_get_contents("$T/mail.txt"), 'To: alice@example.com') !== false);
+    $mailText = (string) @file_get_contents("$T/mail.txt");
+    check('e-mail: neutral sender name and subject', strpos($mailText, 'From: Backup Notifications <') !== false && strpos($mailText, 'Subject: Backup completed: Nightly') !== false);
+    check('e-mail: no brand or product name anywhere', stripos($mailText, 'Gryphon') === false);
+    [$cs, $cb] = \Gryphon\Backup\Mailer::compose('alice', 'Copy to home folder: backup-x.tar.gz', 'success', 'Copied.');
+    [$rs] = \Gryphon\Backup\Mailer::compose('alice', 'Restore: backup-x.tar.gz', 'error', 'No space.');
+    check('e-mail: copy and restore read as such', $cs === 'Copy to home folder completed: backup-x.tar.gz' && $rs === 'Restore failed: backup-x.tar.gz' && strpos($cb, 'Account: alice') !== false);
+    [$hs] = \Gryphon\Backup\Mailer::compose('alice', "Nightly\r\nBcc: x@evil.test", 'success', 'ok');
+    check('e-mail: subject cannot carry extra headers', strpos($hs, "\n") === false && strpos($hs, "\r") === false);
     putenv('FAKE_PKG_SIZE=1048576');
     sleep(1);
     Runner::run('alice', $job['id'], false);
@@ -946,7 +954,7 @@ try {
     Runner::run('failuser', $fj['id'], true);
     $doc = Store::read('failuser');
     check('pkgacct failure reported to the customer', ($doc['jobs'][$fj['id']]['last_status'] ?? '') === 'failed' && strpos((string) $doc['jobs'][$fj['id']]['last_message'], 'could not create') !== false);
-    check('failure e-mail sent', strpos((string) file_get_contents("$T/mail.txt"), 'FAILED') !== false);
+    check('failure e-mail sent', strpos((string) file_get_contents("$T/mail.txt"), 'Subject: Backup failed: ') !== false);
 
     // --- suspended account skipped
     touch("$T/sys/var/cpanel/suspended/failuser");
