@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /**
  * "Connect Google Drive / OneDrive" sign-in (OAuth 2.0 authorization code + PKCE).

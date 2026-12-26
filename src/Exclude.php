@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /**
  * What home-folder archives leave out (full and home-folder backups).
@@ -23,7 +23,7 @@ final class Exclude
         // logs
         'error_log', 'wp-content/debug.log',
         // backups of backups: cPanel, Softaculous, this plugin's own restores
-        '/backup-*.tar.gz', '/backup-*.tar', '/cpmove-*.tar.gz', '/softaculous_backups', '/cloudbackup-restores', '/gryphon-backup-restores',
+        '/backup-*.tar.gz', '/backup-*.tar', '/cpmove-*.tar.gz', '/softaculous_backups', '/gryphon-backup-restores',
         // WordPress backup plugins
         'wp-content/updraft', 'wp-content/ai1wm-backups', 'wp-content/backups-dup-lite', 'wp-content/backups-dup-pro',
         'wp-snapshots', 'wp-content/backup-db', 'wp-content/backupwordpress-*-backups', 'wp-content/wpvividbackups',

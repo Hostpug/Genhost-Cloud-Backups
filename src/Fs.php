@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /** File helpers that never follow a symlink and never leave a half-written file behind. */
 final class Fs

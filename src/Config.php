@@ -1,9 +1,9 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
-/** Server settings from /etc/genhost-cloudbackup/config.json (root, 0600: it holds the OAuth client secrets). */
+/** Server settings from /etc/gryphon-backup/config.json (root, 0600: it holds the OAuth client secrets). */
 final class Config
 {
     private static ?array $data = null;
@@ -32,7 +32,7 @@ final class Config
             // What every backup leaves out. Replace the whole list here, or keep it and add to exclude_add.
             'exclude' => Exclude::DEFAULTS,
             'exclude_add' => [],
-            'staging_dir' => '/home/.genhost-cloudbackup',
+            'staging_dir' => '/home/.gryphon-backup',
             'min_free_bytes' => 2147483648,
             'notify_from' => '',
             // SFTP keys the plugin makes: auto (ed25519 when the SSH library supports it, else RSA 4096), ed25519 or rsa.

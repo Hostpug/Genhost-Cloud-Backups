@@ -1,10 +1,10 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /**
- * Server log (/var/log/genhost-cloudbackup.log, root 0600).
+ * Server log (/var/log/gryphon-backup.log, root 0600).
  * Every decrypted secret is registered here and scrubbed from anything written.
  */
 final class Log

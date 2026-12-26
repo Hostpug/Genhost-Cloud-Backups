@@ -1,9 +1,9 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
-use GenHost\CloudBackup\Dest\Destination;
+use Gryphon\Backup\Dest\Destination;
 
 /** Runs one backup job: create archive, upload, delete old copies, record and notify. */
 final class Runner
@@ -48,12 +48,6 @@ final class Runner
     public static function incrName(string $user, string $type, int $base, int $seq, int $time): string
     {
         return 'incr-' . $type . '-' . $user . '-' . date('Ymd-His', $base) . '-' . sprintf('%03d', $seq) . '-' . date('Ymd-His', $time) . '.tar.gz';
-    }
-
-    /** Names used by version 1.0.0 (job id inside the name); still cleaned up by retention. */
-    public static function ownPattern(string $user, string $jobId): string
-    {
-        return '/^genhost_' . preg_quote($user, '/') . '_' . preg_quote($jobId, '/') . '_[a-z]+_(\d{8}-\d{6})\.tar(\.gz)?$/D';
     }
 
     public static function run(string $user, string $jobId, bool $manual): void
@@ -305,7 +299,7 @@ final class Runner
 
     /**
      * Keep the newest $keep backups of this job in this destination and delete the rest.
-     * Only files this job uploaded (its list) or 1.0.0-style names with its job id are candidates.
+     * Only files this job uploaded (its list) are candidates.
      * @param list<array{name:string,t:int,dest?:string}> $uploads
      * @return array{0:int,1:string,2:list<string>} deleted count, error text, deleted names
      */
@@ -319,14 +313,10 @@ final class Runner
         }
         $deletedNames = [];
         try {
-            $re = self::ownPattern($user, $jobId);
             $mine = [];
             foreach ($dest->listFiles() as $f) {
                 if (isset($known[$f['name']])) {
                     $mine[] = ['id' => $f['id'], 'name' => $f['name'], 't' => $known[$f['name']]];
-                } elseif (preg_match($re, $f['name'], $m)) {
-                    $dt = \DateTime::createFromFormat('Ymd-His', $m[1]);
-                    $mine[] = ['id' => $f['id'], 'name' => $f['name'], 't' => $dt ? $dt->getTimestamp() : 0];
                 }
             }
             // Backups the customer locked are never deleted and do not count towards $keep.

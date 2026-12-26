@@ -1,7 +1,7 @@
 <?php
 // Copy to config.php (chmod 600). Never commit config.php.
 return [
-    // The same value as "relay_secret" in /etc/genhost-cloudbackup/config.json on every cPanel server.
+    // The same value as "relay_secret" in /etc/gryphon-backup/config.json on every cPanel server.
     // Make one with:  openssl rand -hex 32
     'secret' => 'CHANGE-ME-64-HEX-CHARACTERS',
 

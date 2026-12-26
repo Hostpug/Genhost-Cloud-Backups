@@ -1,5 +1,5 @@
 <?php
-// GenHost Cloud Backups sign-in relay: shared code. Not served directly (see .htaccess).
+// Gryphon Backup sign-in relay: shared code. Not served directly (see .htaccess).
 declare(strict_types=1);
 
 if (!defined('GCB_RELAY')) {

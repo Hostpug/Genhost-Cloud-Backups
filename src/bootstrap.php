@@ -1,11 +1,11 @@
 <?php
-// GenHost Cloud Backups: shared bootstrap for the root engine.
+// Gryphon Backup: shared bootstrap for the root engine.
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
-const VERSION = '1.0.0';
-const FEATURE = 'genhost_cloudbackup';
+const VERSION = '1.6.0';
+const FEATURE = 'gryphon_backup';
 
 require_once __DIR__ . '/Errors.php';
 

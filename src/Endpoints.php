@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /** Fixed provider URLs. The test suite may swap them for a local fake, but only in test mode. */
 final class Endpoints

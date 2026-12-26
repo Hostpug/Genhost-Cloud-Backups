@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /**
  * Creates the archive in a root-only staging folder (not in the customer's home, so it never

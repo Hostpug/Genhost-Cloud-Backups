@@ -1,11 +1,11 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
-use GenHost\CloudBackup\Dest\Bunny;
-use GenHost\CloudBackup\Dest\Ftp;
-use GenHost\CloudBackup\Dest\S3;
+use Gryphon\Backup\Dest\Bunny;
+use Gryphon\Backup\Dest\Ftp;
+use Gryphon\Backup\Dest\S3;
 
 /**
  * Requests from the cPanel page. The account name comes from cPanel's AdminBin layer (the

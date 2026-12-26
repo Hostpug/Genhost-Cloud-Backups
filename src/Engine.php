@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /** Command-line entry points (bin/engine.php). Always run as root. */
 final class Engine
@@ -123,7 +123,7 @@ final class Engine
             $ok = false;
         }
         if (extension_loaded('curl')) {
-            echo 'SFTP support: ' . (\GenHost\CloudBackup\Dest\Ftp::sftpAvailable() ? 'yes' : 'no (curl has no SFTP, or ssh-keyscan is missing)') . "\n";
+            echo 'SFTP support: ' . (\Gryphon\Backup\Dest\Ftp::sftpAvailable() ? 'yes' : 'no (curl has no SFTP, or ssh-keyscan is missing)') . "\n";
         }
         return $ok ? 0 : 1;
     }

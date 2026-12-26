@@ -15,18 +15,18 @@ cPanel, without root access and without any developer setup on their side.
 
 ```
 cPanel page (index.live.php + app.js, runs as the user)
-   │  UAPI  execute/GenHostCloudBackup/request        (cPanel session + cpsess token)
+   │  UAPI  execute/GryphonBackup/request        (cPanel session + cpsess token)
    ▼
-Cpanel::API::GenHostCloudBackup  (Perl, user)  ── needs_feature genhost_cloudbackup
+Cpanel::API::GryphonBackup  (Perl, user)  ── needs_feature gryphon_backup
    │  Cpanel::AdminBin::Call  (cPanel tells root WHO is calling)
    ▼
-bin/admin/GenHost/CloudBackup    (Perl, root)  ── clean env, JSON on stdin
+bin/admin/Gryphon/Backup    (Perl, root)  ── clean env, JSON on stdin
    ▼
-/usr/local/genhost-cloudbackup/bin/engine.php  (PHP, root)
-   ├─ settings  /var/cpanel/genhost-cloudbackup/users/<user>.json   (0600, secrets encrypted)
-   ├─ key       /etc/genhost-cloudbackup/master.key                  (0600, kept apart)
-   ├─ queue     /var/cpanel/genhost-cloudbackup/queue.json           (backups, restores, copies)
-   └─ cron      /etc/cron.d/genhost-cloudbackup  → up to max_parallel workers take tasks from the queue
+/usr/local/gryphon-backup/bin/engine.php  (PHP, root)
+   ├─ settings  /var/cpanel/gryphon-backup/users/<user>.json   (0600, secrets encrypted)
+   ├─ key       /etc/gryphon-backup/master.key                  (0600, kept apart)
+   ├─ queue     /var/cpanel/gryphon-backup/queue.json           (backups, restores, copies)
+   └─ cron      /etc/cron.d/gryphon-backup  → up to max_parallel workers take tasks from the queue
 ```
 
 Google/Microsoft sign-in goes through a tiny **relay** (two PHP files on one https site, e.g.
@@ -66,7 +66,7 @@ The installer checks the server, picks a PHP 8 with curl + openssl (cPanel's own
 installs the engine, AdminBin, UAPI module, cPanel page, feature, cron and log rotation, and creates
 the master key and `config.json`. Re-running it upgrades and keeps all data.
 
-**Back up `/etc/genhost-cloudbackup/master.key` somewhere off the server.** Without it, saved logins
+**Back up `/etc/gryphon-backup/master.key` somewhere off the server.** Without it, saved logins
 cannot be read and customers must enter them again.
 
 S3, Bunny Storage and FTPS/SFTP work straight away. To sell it as an extra, switch the feature
@@ -103,7 +103,7 @@ all of them (relay, homepage, privacy policy, terms, support e-mail), never your
 4. Branding → complete **publisher verification** (Microsoft Partner ID), otherwise many company tenants block consent.
 
 ### 4. Every cPanel server
-Edit `/etc/genhost-cloudbackup/config.json`:
+Edit `/etc/gryphon-backup/config.json`:
 
 ```json
 {
@@ -118,7 +118,7 @@ Edit `/etc/genhost-cloudbackup/config.json`:
 
 Other settings (defaults in `src/Config.php`): `brand` (name in notification e-mails, default "Gryphon Backup"), `allow_plain_ftp` (false), `max_destinations` (5),
 `max_jobs` (5), `max_retention` (30), `max_parallel` (3: backups + restores + copies running at once on the server), `manual_runs_per_day` (3), `restores_per_day` (5),
-`staging_dir` (`/home/.genhost-cloudbackup`), `min_free_bytes` (2 GB), `notify_from`, `sftp_key_type` (`auto`, `ed25519` or `rsa`),
+`staging_dir` (`/home/.gryphon-backup`), `min_free_bytes` (2 GB), `notify_from`, `sftp_key_type` (`auto`, `ed25519` or `rsa`),
 `mail_skip_bytes` (5 GB), `archive_skip_bytes` (100 MB), `exclude` (the standard list), `exclude_add` ([]).
 
 ## Incremental backups (full and home-folder jobs)

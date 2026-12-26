@@ -1,14 +1,14 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
-use GenHost\CloudBackup\Dest\Bunny;
-use GenHost\CloudBackup\Dest\Destination;
-use GenHost\CloudBackup\Dest\Ftp;
-use GenHost\CloudBackup\Dest\GoogleDrive;
-use GenHost\CloudBackup\Dest\OneDrive;
-use GenHost\CloudBackup\Dest\S3;
+use Gryphon\Backup\Dest\Bunny;
+use Gryphon\Backup\Dest\Destination;
+use Gryphon\Backup\Dest\Ftp;
+use Gryphon\Backup\Dest\GoogleDrive;
+use Gryphon\Backup\Dest\OneDrive;
+use Gryphon\Backup\Dest\S3;
 
 /** Turns a stored destination (secrets encrypted) into a working connector. */
 final class Factory

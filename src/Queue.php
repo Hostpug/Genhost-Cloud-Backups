@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /**
  * One server-wide queue for everything heavy: scheduled and manual backups, restores and

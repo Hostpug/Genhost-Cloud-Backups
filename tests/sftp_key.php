@@ -3,13 +3,13 @@
 // Runs a local SFTP server (tests/sftp_server.py, needs Python + paramiko) and drives the real API.
 declare(strict_types=1);
 
-use GenHost\CloudBackup\Api;
-use GenHost\CloudBackup\Config;
-use GenHost\CloudBackup\Crypto;
-use GenHost\CloudBackup\Factory;
-use GenHost\CloudBackup\Paths;
-use GenHost\CloudBackup\SshKey;
-use GenHost\CloudBackup\Store;
+use Gryphon\Backup\Api;
+use Gryphon\Backup\Config;
+use Gryphon\Backup\Crypto;
+use Gryphon\Backup\Factory;
+use Gryphon\Backup\Paths;
+use Gryphon\Backup\SshKey;
+use Gryphon\Backup\Store;
 
 $R = getenv('GCB_REPO') ?: dirname(__DIR__);
 $T = str_replace('\\', '/', sys_get_temp_dir()) . '/gcb-sftp-' . bin2hex(random_bytes(4));
@@ -67,7 +67,7 @@ function api(string $action, array $p = []): array
 }
 function sh(array $argv): array
 {
-    return \GenHost\CloudBackup\Sys::run($argv, null, null, 60);
+    return \Gryphon\Backup\Sys::run($argv, null, null, 60);
 }
 
 Crypto::generateKeyFile();

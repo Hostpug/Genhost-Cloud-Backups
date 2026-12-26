@@ -1,12 +1,12 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup\Dest;
+namespace Gryphon\Backup\Dest;
 
-use GenHost\CloudBackup\Log;
-use GenHost\CloudBackup\Net;
-use GenHost\CloudBackup\RetryableError;
-use GenHost\CloudBackup\UserError;
+use Gryphon\Backup\Log;
+use Gryphon\Backup\Net;
+use Gryphon\Backup\RetryableError;
+use Gryphon\Backup\UserError;
 
 /**
  * Amazon S3 and S3-compatible storage (Wasabi, Backblaze B2, Cloudflare R2, MinIO...).
@@ -40,7 +40,7 @@ final class S3 implements Destination
             $base = 's3.' . $this->region . '.amazonaws.com';
             $this->port = 443;
         } else {
-            [$base, $this->port] = \GenHost\CloudBackup\Validate::endpoint($endpoint);
+            [$base, $this->port] = \Gryphon\Backup\Validate::endpoint($endpoint);
         }
         // A bucket name with dots cannot be a TLS-valid subdomain, so it always uses path-style.
         $this->pathStyle = !empty($s['path_style']) || strpos($this->bucket, '.') !== false || filter_var($base, FILTER_VALIDATE_IP) !== false;

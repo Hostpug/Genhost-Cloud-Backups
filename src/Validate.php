@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /** Strict validation of everything that arrives from the cPanel page. Whitelists only. */
 final class Validate

@@ -1,14 +1,14 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup\Dest;
+namespace Gryphon\Backup\Dest;
 
-use GenHost\CloudBackup\Endpoints;
-use GenHost\CloudBackup\Log;
-use GenHost\CloudBackup\Net;
-use GenHost\CloudBackup\NetError;
-use GenHost\CloudBackup\RetryableError;
-use GenHost\CloudBackup\UserError;
+use Gryphon\Backup\Endpoints;
+use Gryphon\Backup\Log;
+use Gryphon\Backup\Net;
+use Gryphon\Backup\NetError;
+use Gryphon\Backup\RetryableError;
+use Gryphon\Backup\UserError;
 
 /**
  * OneDrive (personal and work/school) with the Files.ReadWrite.AppFolder scope: the app only

@@ -3,23 +3,23 @@
 // Unit tests, then end-to-end runs against a local fake S3 / Google Drive / OneDrive and the real relay.
 declare(strict_types=1);
 
-use GenHost\CloudBackup\Api;
-use GenHost\CloudBackup\Catalog;
-use GenHost\CloudBackup\Restore;
-use GenHost\CloudBackup\Config;
-use GenHost\CloudBackup\Crypto;
-use GenHost\CloudBackup\Dest\S3;
-use GenHost\CloudBackup\Engine;
-use GenHost\CloudBackup\Factory;
-use GenHost\CloudBackup\Log;
-use GenHost\CloudBackup\Net;
-use GenHost\CloudBackup\Queue;
-use GenHost\CloudBackup\OAuth;
-use GenHost\CloudBackup\Runner;
-use GenHost\CloudBackup\Schedule;
-use GenHost\CloudBackup\Store;
-use GenHost\CloudBackup\UserError;
-use GenHost\CloudBackup\Validate;
+use Gryphon\Backup\Api;
+use Gryphon\Backup\Catalog;
+use Gryphon\Backup\Restore;
+use Gryphon\Backup\Config;
+use Gryphon\Backup\Crypto;
+use Gryphon\Backup\Dest\S3;
+use Gryphon\Backup\Engine;
+use Gryphon\Backup\Factory;
+use Gryphon\Backup\Log;
+use Gryphon\Backup\Net;
+use Gryphon\Backup\Queue;
+use Gryphon\Backup\OAuth;
+use Gryphon\Backup\Runner;
+use Gryphon\Backup\Schedule;
+use Gryphon\Backup\Store;
+use Gryphon\Backup\UserError;
+use Gryphon\Backup\Validate;
 
 $T = str_replace('\\', '/', sys_get_temp_dir()) . '/gcb-test-' . bin2hex(random_bytes(4));
 foreach (['data', 'etc', 'staging', 'fake', 'relaydata', 'sys/var/cpanel/users', 'sys/var/cpanel/suspended', 'sys/etc', 'home/alice', 'build'] as $d) {
@@ -78,7 +78,7 @@ foreach ($env as $k => $v) {
     putenv("$k=$v");
 }
 $relaySecret = bin2hex(random_bytes(32));
-file_put_contents("$T/relay-config.php", '<?php return ' . var_export(['secret' => $relaySecret, 'storage' => "$T/relaydata", 'brand' => 'GenHost'], true) . ';');
+file_put_contents("$T/relay-config.php", '<?php return ' . var_export(['secret' => $relaySecret, 'storage' => "$T/relaydata", 'brand' => 'Gryphon Test'], true) . ';');
 file_put_contents("$T/etc/config.json", json_encode([
     'relay_url' => "http://127.0.0.1:$portRelay",
     'relay_secret' => $relaySecret,
@@ -227,7 +227,7 @@ check('monthly this month', $fmt(Schedule::next(['frequency' => 'monthly', 'hour
 
 // --- FTP/SFTP folder paths (relative to login folder vs absolute)
 $ftpUrl = function (string $proto, string $dir, bool $abs): array {
-    $f = new \GenHost\CloudBackup\Dest\Ftp(['protocol' => $proto, 'host' => 'backup.example.com', 'port' => 22, 'dir' => $dir, 'dir_abs' => $abs, 'known_hosts' => 'x'], 'u', 'p');
+    $f = new \Gryphon\Backup\Dest\Ftp(['protocol' => $proto, 'host' => 'backup.example.com', 'port' => 22, 'dir' => $dir, 'dir_abs' => $abs, 'known_hosts' => 'x'], 'u', 'p');
     $u = new ReflectionMethod($f, 'dirUrl');
     $r = new ReflectionMethod($f, 'relPath');
     $u->setAccessible(true);
@@ -236,7 +236,7 @@ $ftpUrl = function (string $proto, string $dir, bool $abs): array {
 };
 check('ftps relative folder', $ftpUrl('ftps', 'backups/site', false) === ['ftp://backup.example.com:22/backups/site/', 'backups/site/a.tar.gz']);
 check('ftps absolute folder', $ftpUrl('ftps', 'home/backups', true) === ['ftp://backup.example.com:22/%2Fhome/backups/', '/home/backups/a.tar.gz']);
-if (\GenHost\CloudBackup\Dest\Ftp::sftpAvailable()) {
+if (\Gryphon\Backup\Dest\Ftp::sftpAvailable()) {
     check('sftp relative folder', $ftpUrl('sftp', 'bk', false) === ['sftp://backup.example.com:22/~/bk/', 'bk/a.tar.gz']);
     check('sftp absolute folder', $ftpUrl('sftp', 'home/hostpug-test', true) === ['sftp://backup.example.com:22/home/hostpug-test/', '/home/hostpug-test/a.tar.gz']);
 }
@@ -264,7 +264,7 @@ check('restores go first, oldest first', $t1['user'] === 'carol' && $t2['user'] 
 check('then backups started by hand, then scheduled ones', $t3['user'] === 'bob' && $t3['ref'] === 'man1', json_encode($t3));
 check('never two tasks of the same account at once', Queue::take(4) === null && Queue::position('alice', 'backup', 'sched1') === ['running' => false, 'ahead' => 0]);
 check('a task that has started cannot be cancelled', Queue::cancel('bob', 'backup', 'man1') === false);
-$held = \GenHost\CloudBackup\Fs::lockHandle('worker-2');
+$held = \Gryphon\Backup\Fs::lockHandle('worker-2');
 flock($held, LOCK_EX);
 Queue::dropStale();
 check('tasks of workers that are gone are dropped, a live worker\'s task stays', !Queue::has('carol', 'restore') && Queue::has('alice', 'restore', 'r2') && !Queue::has('bob', 'backup'));
@@ -278,7 +278,7 @@ Queue::forget('alice', 'backup', 'sched1');
 check('queue empty', Queue::waiting() === 0 && json_decode((string) file_get_contents("$T/data/queue.json"), true) === []);
 
 // --- retention never deletes a locked backup (in-memory storage)
-$memDest = new class implements \GenHost\CloudBackup\Dest\Destination {
+$memDest = new class implements \Gryphon\Backup\Dest\Destination {
     public array $files = [];
     public function test(): string { return 'ok'; }
     public function upload(string $localPath, string $remoteName): void { $this->files[$remoteName] = true; }
@@ -322,11 +322,10 @@ try {
     $p = Catalog::parse('alice', 'backup-12.25.2026_00-09-01_alice.tar.gz');
     check('catalog reads a full backup name', $p !== null && $p['type'] === 'full' && date('Y-m-d H:i:s', $p['t']) === '2026-12-25 00:09:01');
     check('catalog reads home folder and database names', (Catalog::parse('alice', 'homedir-alice-2026-12-25_00-09-01.tar.gz')['type'] ?? '') === 'homedir' && (Catalog::parse('alice', 'mysql-alice-2026-12-25_00-09-01.tar.gz')['type'] ?? '') === 'databases');
-    check('catalog reads 1.0.0 names', (Catalog::parse('alice', 'genhost_alice_4059053863374a50_full_20261225-000901.tar.gz')['type'] ?? '') === 'full');
     check('catalog ignores other accounts and other files', Catalog::parse('alice', 'backup-12.25.2026_00-09-01_bob.tar.gz') === null && Catalog::parse('alice', 'notes.txt') === null
         && Catalog::parse('alice', 'backup-12.25.2026_00-09-01_alicex.tar.gz') === null && Catalog::parse('alice', "backup-12.25.2026_00-09-01_alice.tar.gz\n") === null
         && Catalog::parse('alice', 'backup-13.45.2026_00-09-01_alice.tar.gz') === null);
-    $sizes = \GenHost\CloudBackup\Dest\Ftp::parseLongList("-rw-r--r--    1 root     root      12345 Dec 25 00:09 backup-12.25.2026_00-09-01_alice.tar.gz\r\ndrwxr-xr-x 2 root root 4096 Dec 25 00:09 sub\r\n12-25-26  12:09AM              777 mysql-alice-2026-12-25_00-09-01.tar.gz\n");
+    $sizes = \Gryphon\Backup\Dest\Ftp::parseLongList("-rw-r--r--    1 root     root      12345 Dec 25 00:09 backup-12.25.2026_00-09-01_alice.tar.gz\r\ndrwxr-xr-x 2 root root 4096 Dec 25 00:09 sub\r\n12-25-26  12:09AM              777 mysql-alice-2026-12-25_00-09-01.tar.gz\n");
     check('FTP/SFTP long listing gives sizes (Unix and IIS styles, folders skipped)', $sizes === ['backup-12.25.2026_00-09-01_alice.tar.gz' => 12345, 'mysql-alice-2026-12-25_00-09-01.tar.gz' => 777], json_encode($sizes));
 
     // --- tar complaints during a file restore
@@ -377,8 +376,6 @@ try {
     file_put_contents("$T/fake/s3/" . rawurlencode('site/my-own-file.tar.gz'), 'customer file');
     // The customer's own cPanel Backup Wizard file, same naming style: must never be deleted.
     file_put_contents("$T/fake/s3/" . rawurlencode('site/backup-1.1.2026_00-00-00_alice.tar.gz'), 'customer backup');
-    // A 1.0.0-style name from this same job: old, so retention should remove it.
-    file_put_contents("$T/fake/s3/" . rawurlencode('site/genhost_alice_' . $job['id'] . '_full_20250101-000000.tar.gz'), 'old');
     $ours = static fn (array $objs) => array_values(array_filter($objs, static fn ($o) => preg_match('/^site\/backup-\d{1,2}\.\d{1,2}\.\d{4}_\d{2}-\d{2}-\d{2}_alice\.tar\.gz$/D', $o) && $o !== 'site/backup-1.1.2026_00-00-00_alice.tar.gz'));
     putenv('FAKE_PKG_SIZE=' . (3 * 1048576));
     Runner::run('alice', $job['id'], true);
@@ -401,7 +398,6 @@ try {
     check('retention keeps 2 backups', count($ours($objs)) === 2, json_encode(array_values($objs)));
     check('customer\'s own file is never deleted', in_array('site/my-own-file.tar.gz', $objs, true));
     check('customer\'s own cPanel backup with the same naming is never deleted', in_array('site/backup-1.1.2026_00-00-00_alice.tar.gz', $objs, true));
-    check('old 1.0.0-style backup of this job was cleaned up', !preg_grep('/genhost_alice_/', $objs));
     api('alice', 'job_save', ['id' => $job['id'], 'label' => 'Nightly', 'destination_id' => $s3id, 'backup_type' => 'full', 'frequency' => 'daily', 'hour' => '2', 'retention' => '2', 'notify' => 'always']);
     check('editing a job keeps its list of uploaded files', count(Store::read('alice')['jobs'][$job['id']]['uploads'] ?? []) === 2);
     check('history recorded', count(Store::read('alice')['history']) === 3);
@@ -459,7 +455,7 @@ try {
     $bf = preg_grep('/backup-.*_alice\.tar\.gz$/', array_map('rawurldecode', array_map('basename', glob("$T/fake/bunny/*"))));
     $members = [];
     if ($bf) {
-        $lr = \GenHost\CloudBackup\Sys::run(array_merge(\GenHost\CloudBackup\Sys::cmd('tar'), ['-tzf', "$T/fake/bunny/" . rawurlencode(reset($bf))]));
+        $lr = \Gryphon\Backup\Sys::run(array_merge(\Gryphon\Backup\Sys::cmd('tar'), ['-tzf', "$T/fake/bunny/" . rawurlencode(reset($bf))]));
         $members = array_filter(explode("\n", str_replace("\r", '', $lr['out'])));
     }
     $has = static fn (string $m) => in_array($m, $members, true);
@@ -480,7 +476,7 @@ try {
     Runner::run('alice', $bj['id'], true);
     $jd = Store::read('alice')['jobs'][$bj['id']];
     $bf = preg_grep('/backup-.*_alice\.tar\.gz$/', array_map('rawurldecode', array_map('basename', glob("$T/fake/bunny/*"))));
-    $lr = \GenHost\CloudBackup\Sys::run(array_merge(\GenHost\CloudBackup\Sys::cmd('tar'), ['-tzf', "$T/fake/bunny/" . rawurlencode(end($bf))]));
+    $lr = \Gryphon\Backup\Sys::run(array_merge(\Gryphon\Backup\Sys::cmd('tar'), ['-tzf', "$T/fake/bunny/" . rawurlencode(end($bf))]));
     check('with no mail limit, e-mail messages are backed up and the run is a plain success', ($jd['last_status'] ?? '') === 'success' && strpos($lr['out'], 'bob/cur/1700000000') !== false, (string) ($jd['last_message'] ?? ''));
     check('Bunny: retention removed the older backup', count($bf) === 1 && in_array('b:delete', fakeState()['events'] ?? [], true), json_encode(array_values($bf)));
     $list = api('alice', 'backups_list', ['dest_id' => $bid, 'refresh' => true])['files'];
@@ -498,8 +494,8 @@ try {
     foreach (['public_html/big.zip', 'public_html/small.zip', 'public_html/error_log'] as $f) {
         @unlink("$H/$f");
     }
-    \GenHost\CloudBackup\Fs::rmTree("$H/mail");
-    \GenHost\CloudBackup\Fs::rmTree("$H/gryphon-backup-restores");
+    \Gryphon\Backup\Fs::rmTree("$H/mail");
+    \Gryphon\Backup\Fs::rmTree("$H/gryphon-backup-restores");
     } // GCB_SKIP_BUNNY
     putenv('FAKE_PKG_SIZE=1048576');
 
@@ -519,7 +515,7 @@ try {
     };
     $members = static function (string $prefix, string $name): array {
         global $T;
-        $r = \GenHost\CloudBackup\Sys::run(array_merge(\GenHost\CloudBackup\Sys::cmd('tar'), ['-tzf', "$T/fake/s3/" . rawurlencode("$prefix/$name")]));
+        $r = \Gryphon\Backup\Sys::run(array_merge(\Gryphon\Backup\Sys::cmd('tar'), ['-tzf', "$T/fake/s3/" . rawurlencode("$prefix/$name")]));
         return array_values(array_filter(explode("\n", str_replace("\r", '', $r['out']))));
     };
     $snaps = static fn () => array_map('basename', glob("$IH/.backup-snapshots/*.snar") ?: []);
@@ -569,7 +565,7 @@ try {
     $byName = array_column($il['files'], null, 'name');
     check('Restore tab: parts are marked as changes with their part count', ($byName[$f1[0]]['incremental'] ?? false) === true && ($byName[$f1[0]]['parts'] ?? 0) === 2 && strpos($byName[$f1[0]]['type_text'], 'changes #1') !== false && ($byName[$f0[0]]['incremental'] ?? true) === false, json_encode($il['files']));
     // Restore part 1 into a new folder: exactly that state (b.txt deleted, a.txt v2).
-    \GenHost\CloudBackup\Fs::rmTree("$IH/gryphon-backup-restores");
+    \Gryphon\Backup\Fs::rmTree("$IH/gryphon-backup-restores");
     $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f1[0]]['id'], 'mode' => 'restore', 'target' => 'new']);
     Restore::run('alice', $rs['id']);
     $rr = Store::read('alice')['restore'];
@@ -587,13 +583,13 @@ try {
     check('restore of a part to the original place: files back as they were', @file_get_contents("$IH/public_html/inc/a.txt") === 'v2' && is_file("$IH/public_html/inc/c.txt"), json_encode(Store::read('alice')['restore']));
     check('...and newer files are left alone (nothing deleted)', is_file("$IH/public_html/inc/new.txt"));
     // Copy to home folder: every file of the chain.
-    \GenHost\CloudBackup\Fs::rmTree("$IH/gryphon-backup-restores");
+    \Gryphon\Backup\Fs::rmTree("$IH/gryphon-backup-restores");
     $rs = api('alice', 'restore_start', ['dest_id' => $iid, 'file_id' => $byName[$f2[0]]['id'], 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
     $copied = array_map('basename', glob("$IH/gryphon-backup-restores/*.tar.gz") ?: []);
     sort($copied);
     check('copy of a part: the full backup and every part up to it', $copied === array_values(array_merge($f0, $f1, $f2)), json_encode($copied));
-    \GenHost\CloudBackup\Fs::rmTree("$IH/gryphon-backup-restores");
+    \Gryphon\Backup\Fs::rmTree("$IH/gryphon-backup-restores");
 
     // A missing part: restore refuses, and the next run starts a new full backup.
     unlink("$T/fake/s3/" . rawurlencode("inc/" . $f1[0]));
@@ -653,8 +649,8 @@ try {
     check('deleting an incremental job removes its change list', count($snaps()) === count($snapBefore) - 1, json_encode([$snapBefore, $snaps()]));
     api('alice', 'job_delete', ['id' => $ij['id']]);
     api('alice', 'dest_delete', ['id' => $iid]);
-    \GenHost\CloudBackup\Fs::rmTree("$IH/public_html/inc");
-    \GenHost\CloudBackup\Fs::rmTree("$IH/gryphon-backup-restores");
+    \Gryphon\Backup\Fs::rmTree("$IH/public_html/inc");
+    \Gryphon\Backup\Fs::rmTree("$IH/gryphon-backup-restores");
     putenv('FAKE_PKG_SIZE=1048576');
 
     // --- Restore tab: the list comes from the storage itself
@@ -665,7 +661,7 @@ try {
     file_put_contents("$T/build/cpmove-alice/mysql/alice_wp.sql", "CREATE DEFINER=`alice_old`@`localhost` TRIGGER t1 BEFORE INSERT ON t FOR EACH ROW SET NEW.id = 1;\n/*!50013 DEFINER=`alice_old`@`localhost` SQL SECURITY DEFINER */\nINSERT INTO t VALUES (1);\n");
     file_put_contents("$T/build/cpmove-alice/mysql/alice_gone.sql", "CREATE TABLE g (id int);\n");
     file_put_contents("$T/build/cpmove-alice/mysql/bob_x.sql", "CREATE TABLE b (id int);\n");
-    $tr = \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/full.tar.gz", '-C', "$T/build", 'cpmove-alice']);
+    $tr = \Gryphon\Backup\Sys::run(['tar', '-czf', "$T/build/full.tar.gz", '-C', "$T/build", 'cpmove-alice']);
     check('test archive built', $tr['code'] === 0 && filesize("$T/build/full.tar.gz") > 0, $tr['err']);
     $fullName = 'backup-12.20.2026_01-00-00_alice.tar.gz';
     copy("$T/build/full.tar.gz", "$T/fake/s3/" . rawurlencode("site/$fullName"));
@@ -717,7 +713,7 @@ try {
     check('copy to home folder writes the backup file into ~/gryphon-backup-restores', is_file("$T/home/alice/gryphon-backup-restores/$fullName") && filesize("$T/home/alice/gryphon-backup-restores/$fullName") === filesize("$T/build/full.tar.gz"), json_encode(Store::read('alice')['restore']));
     @mkdir("$T/build/hd/public_html", 0777, true);
     file_put_contents("$T/build/hd/public_html/home.txt", 'home restore');
-    \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/hd.tar.gz", '-C', "$T/build/hd", '.']);
+    \Gryphon\Backup\Sys::run(['tar', '-czf', "$T/build/hd.tar.gz", '-C', "$T/build/hd", '.']);
     $hdName = 'homedir-alice-2026-12-21_02-00-00.tar.gz';
     copy("$T/build/hd.tar.gz", "$T/fake/s3/" . rawurlencode("site/$hdName"));
     $err = errorOf(fn () => api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$hdName", 'mode' => 'restore', 'target' => 'original']));
@@ -736,7 +732,7 @@ try {
     check('a restore that never finished (server restart) shows as interrupted', api('alice', 'status')['restore']['status'] === 'failed' && strpos(api('alice', 'status')['restore']['message'], 'interrupted') !== false);
     @mkdir("$T/build/nodb/cpmove-alice/homedir/public_html", 0777, true);
     file_put_contents("$T/build/nodb/cpmove-alice/homedir/public_html/nodb.txt", 'no db site');
-    \GenHost\CloudBackup\Sys::run(['tar', '-czf', "$T/build/nodb.tar.gz", '-C', "$T/build/nodb", 'cpmove-alice']);
+    \Gryphon\Backup\Sys::run(['tar', '-czf', "$T/build/nodb.tar.gz", '-C', "$T/build/nodb", 'cpmove-alice']);
     $nodbName = 'backup-12.22.2026_01-00-00_alice.tar.gz';
     copy("$T/build/nodb.tar.gz", "$T/fake/s3/" . rawurlencode("site/$nodbName"));
     $rs = api('alice', 'restore_start', ['dest_id' => $s3id2, 'file_id' => "site/$nodbName", 'mode' => 'restore', 'files' => true, 'databases' => true, 'target' => 'new', 'confirm' => true]);
@@ -835,11 +831,11 @@ try {
 
     // --- cron
     Store::update('alice', function (array &$d) use ($job) { $d['jobs'][$job['id']]['next_run'] = time() - 10; $d['jobs'][$job['id']]['state'] = null; });
-    \GenHost\CloudBackup\Cron::tick(PHP_BINARY, Engine::path());
+    \Gryphon\Backup\Cron::tick(PHP_BINARY, Engine::path());
     check('status shows a due job as waiting', api('alice', 'status')['jobs'][0]['state'] === 'queued');
     $j = Store::read('alice')['jobs'][$job['id']];
     check('cron puts the due job on the queue and moves next_run forward', Queue::has('alice', 'backup', $job['id']) && $j['next_run'] > time());
-    \GenHost\CloudBackup\Cron::tick(PHP_BINARY, Engine::path());
+    \Gryphon\Backup\Cron::tick(PHP_BINARY, Engine::path());
     $q = json_decode((string) file_get_contents("$T/data/queue.json"), true);
     check('a queued job is not queued twice', count($q) === 1, json_encode($q));
     $claim = Queue::take(1);

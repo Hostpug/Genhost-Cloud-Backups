@@ -1,13 +1,13 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup\Dest;
+namespace Gryphon\Backup\Dest;
 
-use GenHost\CloudBackup\Endpoints;
-use GenHost\CloudBackup\Log;
-use GenHost\CloudBackup\NetError;
-use GenHost\CloudBackup\RetryableError;
-use GenHost\CloudBackup\UserError;
+use Gryphon\Backup\Endpoints;
+use Gryphon\Backup\Log;
+use Gryphon\Backup\NetError;
+use Gryphon\Backup\RetryableError;
+use Gryphon\Backup\UserError;
 
 /**
  * Google Drive with the drive.file scope: the app can only see the files and folder it created,
@@ -88,7 +88,7 @@ final class GoogleDrive extends OAuthDrive
                         // Every byte is sent but the final answer was lost: ask Google where we stand.
                         $res = $this->chunk($session, '', "bytes */$size");
                     } else {
-                        $len = min(\GenHost\CloudBackup\Net::chunkSize(self::CHUNK, 262144), $size - $offset);
+                        $len = min(\Gryphon\Backup\Net::chunkSize(self::CHUNK, 262144), $size - $offset);
                         $res = $this->chunk($session, self::readAt($fh, $offset, $len), 'bytes ' . $offset . '-' . ($offset + $len - 1) . "/$size");
                     }
                 } catch (NetError | RetryableError $e) {
@@ -96,8 +96,8 @@ final class GoogleDrive extends OAuthDrive
                         throw $e;
                     }
                     Log::warn('Google Drive chunk failed, asking for the upload status: ' . $e->getMessage());
-                    \GenHost\CloudBackup\Net::pause(min(60, 3 * $errors));
-                    $res = \GenHost\CloudBackup\Net::retry(fn () => $this->chunk($session, '', "bytes */$size"));
+                    \Gryphon\Backup\Net::pause(min(60, 3 * $errors));
+                    $res = \Gryphon\Backup\Net::retry(fn () => $this->chunk($session, '', "bytes */$size"));
                 }
                 if (in_array($res['status'], [200, 201], true)) {
                     $j = json_decode($res['body'], true);
@@ -122,7 +122,7 @@ final class GoogleDrive extends OAuthDrive
 
     private function chunk(string $session, string $data, string $range): array
     {
-        $r = \GenHost\CloudBackup\Net::http('PUT', $session, [
+        $r = \Gryphon\Backup\Net::http('PUT', $session, [
             'Authorization: Bearer ' . $this->token(),
             'Content-Range: ' . $range,
             'Content-Type: application/gzip',

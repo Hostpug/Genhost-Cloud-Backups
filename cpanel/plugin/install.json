@@ -1,12 +1,12 @@
 [
     {
-        "id": "genhost_cloudbackup",
+        "id": "gryphon_backup",
         "name": "Gryphon Backup",
         "type": "link",
         "group_id": "files",
         "order": 99,
-        "uri": "genhost_cloudbackup/index.live.php",
-        "feature": "genhost_cloudbackup",
-        "icon": "genhost_cloudbackup.svg"
+        "uri": "gryphon_backup/index.live.php",
+        "feature": "gryphon_backup",
+        "icon": "gryphon_backup.svg"
     }
 ]

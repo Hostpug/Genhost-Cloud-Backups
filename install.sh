@@ -1,18 +1,18 @@
 #!/bin/bash
-# GenHost Gryphon Backup: installer for cPanel & WHM servers (Jupiter theme).
+# Gryphon Backup: installer for cPanel & WHM servers (Jupiter theme).
 # Run as root from the unpacked folder:  bash install.sh
 # Running it again upgrades the code and keeps all settings, keys and customer data.
 set -euo pipefail
 
-APP_DIR=/usr/local/genhost-cloudbackup
-ETC_DIR=/etc/genhost-cloudbackup
-DATA_DIR=/var/cpanel/genhost-cloudbackup
-ADMINBIN_DIR=/usr/local/cpanel/bin/admin/GenHost
-UAPI_FILE=/usr/local/cpanel/Cpanel/API/GenHostCloudBackup.pm
-FRONT_DIR=/usr/local/cpanel/base/frontend/jupiter/genhost_cloudbackup
-FEATURE_FILE=/usr/local/cpanel/whostmgr/addonfeatures/genhost_cloudbackup
-CRON=/etc/cron.d/genhost-cloudbackup
-LOGROTATE=/etc/logrotate.d/genhost-cloudbackup
+APP_DIR=/usr/local/gryphon-backup
+ETC_DIR=/etc/gryphon-backup
+DATA_DIR=/var/cpanel/gryphon-backup
+ADMINBIN_DIR=/usr/local/cpanel/bin/admin/Gryphon
+UAPI_FILE=/usr/local/cpanel/Cpanel/API/GryphonBackup.pm
+FRONT_DIR=/usr/local/cpanel/base/frontend/jupiter/gryphon_backup
+FEATURE_FILE=/usr/local/cpanel/whostmgr/addonfeatures/gryphon_backup
+CRON=/etc/cron.d/gryphon-backup
+LOGROTATE=/etc/logrotate.d/gryphon-backup
 CPERL=/usr/local/cpanel/3rdparty/bin/perl
 SRC="$(cd "$(dirname "${BASH_SOURCE[0]}")" && pwd)"
 
@@ -27,9 +27,9 @@ warn() { printf 'WARNING: %s\n' "$*" >&2; }
 [ -x "$CPERL" ] || die "cPanel's Perl was not found."
 [ -d /etc/cron.d ] || die "/etc/cron.d was not found."
 
-for f in bin/engine.php src/bootstrap.php cpanel/adminbin/CloudBackup cpanel/adminbin/CloudBackup.conf \
-         cpanel/uapi/GenHostCloudBackup.pm cpanel/frontend/index.live.php cpanel/frontend/app.js \
-         cpanel/frontend/app.css cpanel/plugin/install.json cpanel/plugin/genhost_cloudbackup.svg; do
+for f in bin/engine.php src/bootstrap.php cpanel/adminbin/Backup cpanel/adminbin/Backup.conf \
+         cpanel/uapi/GryphonBackup.pm cpanel/frontend/index.live.php cpanel/frontend/app.js \
+         cpanel/frontend/app.css cpanel/plugin/install.json cpanel/plugin/gryphon_backup.svg; do
     [ -f "$SRC/$f" ] || die "Missing $f. Run this script from the unpacked folder."
 done
 
@@ -73,21 +73,21 @@ chmod 0600 "$ETC_DIR"/master.key "$ETC_DIR"/config.json
 # --- AdminBin (root side of the cPanel page) ---------------------------------------------
 echo "Installing the AdminBin to $ADMINBIN_DIR"
 install -d -m 0755 -o root -g root "$ADMINBIN_DIR"
-sed "s#@PHP@#$PHP#" "$SRC/cpanel/adminbin/CloudBackup" > "$ADMINBIN_DIR/CloudBackup.new"
-chown root:root "$ADMINBIN_DIR/CloudBackup.new"
-chmod 0700 "$ADMINBIN_DIR/CloudBackup.new"
-"$CPERL" -c "$ADMINBIN_DIR/CloudBackup.new" >/dev/null 2>&1 || die "The AdminBin does not compile with cPanel's Perl."
-mv -f "$ADMINBIN_DIR/CloudBackup.new" "$ADMINBIN_DIR/CloudBackup"
-install -m 0644 -o root -g root "$SRC/cpanel/adminbin/CloudBackup.conf" "$ADMINBIN_DIR/CloudBackup.conf"
+sed "s#@PHP@#$PHP#" "$SRC/cpanel/adminbin/Backup" > "$ADMINBIN_DIR/Backup.new"
+chown root:root "$ADMINBIN_DIR/Backup.new"
+chmod 0700 "$ADMINBIN_DIR/Backup.new"
+"$CPERL" -c "$ADMINBIN_DIR/Backup.new" >/dev/null 2>&1 || die "The AdminBin does not compile with cPanel's Perl."
+mv -f "$ADMINBIN_DIR/Backup.new" "$ADMINBIN_DIR/Backup"
+install -m 0644 -o root -g root "$SRC/cpanel/adminbin/Backup.conf" "$ADMINBIN_DIR/Backup.conf"
 
 # --- UAPI module (user side) ---------------------------------------------------------------
 echo "Installing the UAPI module"
-install -m 0644 -o root -g root "$SRC/cpanel/uapi/GenHostCloudBackup.pm" "$UAPI_FILE"
+install -m 0644 -o root -g root "$SRC/cpanel/uapi/GryphonBackup.pm" "$UAPI_FILE"
 "$CPERL" -I/usr/local/cpanel -c "$UAPI_FILE" >/dev/null 2>&1 || die "The UAPI module does not compile with cPanel's Perl."
 
 # --- Feature (WHM > Feature Manager) -------------------------------------------------------
 install -d -m 0755 "$(dirname "$FEATURE_FILE")"
-echo "genhost_cloudbackup:Gryphon Backup" > "$FEATURE_FILE"
+echo "gryphon_backup:Gryphon Backup" > "$FEATURE_FILE"
 chmod 0644 "$FEATURE_FILE"
 
 # --- cPanel page ----------------------------------------------------------------------------
@@ -97,15 +97,15 @@ install -m 0644 -o root -g root "$SRC"/cpanel/frontend/index.live.php "$SRC"/cpa
 
 TMP="$(mktemp -d)"
 trap 'rm -rf "$TMP"' EXIT
-cp "$SRC/cpanel/plugin/install.json" "$SRC/cpanel/plugin/genhost_cloudbackup.svg" "$TMP/"
-chmod 0644 "$TMP/install.json" "$TMP/genhost_cloudbackup.svg"
-tar -C "$TMP" -czf "$TMP/genhost_cloudbackup.tar.gz" install.json genhost_cloudbackup.svg
+cp "$SRC/cpanel/plugin/install.json" "$SRC/cpanel/plugin/gryphon_backup.svg" "$TMP/"
+chmod 0644 "$TMP/install.json" "$TMP/gryphon_backup.svg"
+tar -C "$TMP" -czf "$TMP/gryphon_backup.tar.gz" install.json gryphon_backup.svg
 # A strict root umask (e.g. 077) makes install_plugin write menu and icon files cPanel cannot read.
-( umask 022; /usr/local/cpanel/scripts/install_plugin "$TMP/genhost_cloudbackup.tar.gz" --theme jupiter >/dev/null )
+( umask 022; /usr/local/cpanel/scripts/install_plugin "$TMP/gryphon_backup.tar.gz" --theme jupiter >/dev/null )
 
 # --- Scheduler, log rotation ---------------------------------------------------------------
 cat > "$CRON.tmp" <<CRONEOF
-# GenHost Gryphon Backup: start scheduled backups (every 5 minutes).
+# Gryphon Backup: start scheduled backups (every 5 minutes).
 SHELL=/bin/sh
 PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
 HOME=/root
@@ -115,7 +115,7 @@ chmod 0644 "$CRON.tmp"
 mv -f "$CRON.tmp" "$CRON"
 
 cat > "$LOGROTATE" <<'LREOF'
-/var/log/genhost-cloudbackup.log {
+/var/log/gryphon-backup.log {
     weekly
     rotate 8
     compress
@@ -125,8 +125,8 @@ cat > "$LOGROTATE" <<'LREOF'
 }
 LREOF
 
-touch /var/log/genhost-cloudbackup.log
-chmod 0600 /var/log/genhost-cloudbackup.log
+touch /var/log/gryphon-backup.log
+chmod 0600 /var/log/gryphon-backup.log
 
 echo
 echo "Installed. cPanel users now see 'Gryphon Backup' under Files."

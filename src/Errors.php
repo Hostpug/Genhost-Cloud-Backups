@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /** A problem whose message is safe to show to the cPanel user. Anything else is logged and shown as a reference number. */
 class UserError extends \RuntimeException

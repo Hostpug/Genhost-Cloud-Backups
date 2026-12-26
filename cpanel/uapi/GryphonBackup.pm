@@ -1,19 +1,19 @@
-package Cpanel::API::GenHostCloudBackup;
+package Cpanel::API::GryphonBackup;
 
-# GenHost Cloud Backups: UAPI module (runs as the cPanel user).
-# The page calls  execute/GenHostCloudBackup/request  with action + payload (JSON).
+# Gryphon Backup: UAPI module (runs as the cPanel user).
+# The page calls  execute/GryphonBackup/request  with action + payload (JSON).
 # Everything privileged happens in the AdminBin, which knows who the caller is.
 
 use strict;
 use warnings;
 
-our $VERSION = '1.0.0';
+our $VERSION = '1.6.0';
 
 use Cpanel::AdminBin::Call ();
 use Cpanel::JSON           ();
 
 our %API = (
-    request => { needs_feature => 'genhost_cloudbackup' },
+    request => { needs_feature => 'gryphon_backup' },
 );
 
 my %ACTIONS = map { $_ => 1 } qw(
@@ -42,10 +42,10 @@ sub request {
     }
 
     my $res = eval {
-        Cpanel::AdminBin::Call::call( 'GenHost', 'CloudBackup', 'REQUEST', Cpanel::JSON::Dump( { action => $action, payload => $decoded } ) );
+        Cpanel::AdminBin::Call::call( 'Gryphon', 'Backup', 'REQUEST', Cpanel::JSON::Dump( { action => $action, payload => $decoded } ) );
     };
     if ( my $err = $@ ) {
-        warn "GenHostCloudBackup: AdminBin call failed: $err";
+        warn "GryphonBackup: AdminBin call failed: $err";
         $result->raw_error('The backup service is not available right now. Please try again in a few minutes.');
         return 0;
     }

@@ -86,7 +86,7 @@
         var body = new URLSearchParams();
         body.set('action', action);
         body.set('payload', JSON.stringify(payload || {}));
-        return fetch(BASE + '/execute/GenHostCloudBackup/request', {
+        return fetch(BASE + '/execute/GryphonBackup/request', {
             method: 'POST',
             credentials: 'same-origin',
             headers: { 'Content-Type': 'application/x-www-form-urlencoded' },

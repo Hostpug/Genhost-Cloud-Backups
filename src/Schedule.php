@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /** Next-run times in the server's time zone. Each job gets a random minute so runs spread out. */
 final class Schedule

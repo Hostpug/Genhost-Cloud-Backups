@@ -1,16 +1,16 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup\Dest;
+namespace Gryphon\Backup\Dest;
 
-use GenHost\CloudBackup\Config;
-use GenHost\CloudBackup\Fs;
-use GenHost\CloudBackup\Log;
-use GenHost\CloudBackup\Net;
-use GenHost\CloudBackup\NetError;
-use GenHost\CloudBackup\Paths;
-use GenHost\CloudBackup\Sys;
-use GenHost\CloudBackup\UserError;
+use Gryphon\Backup\Config;
+use Gryphon\Backup\Fs;
+use Gryphon\Backup\Log;
+use Gryphon\Backup\Net;
+use Gryphon\Backup\NetError;
+use Gryphon\Backup\Paths;
+use Gryphon\Backup\Sys;
+use Gryphon\Backup\UserError;
 
 /**
  * FTPS (explicit TLS), FTPS (implicit), SFTP and, only if the admin allows it, plain FTP.

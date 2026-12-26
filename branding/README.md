@@ -17,7 +17,7 @@ already converted to outlines, so no font needs to be installed.
 | `google-consent-logo-120.png` | Logo for the Google OAuth consent screen (120 × 120, no transparency) |
 | `favicon.ico` | Browser tab icon for the website and the sign-in site (16, 32, 48, 64 px) |
 
-The plugin uses `gryphon-icon.svg` as its cPanel menu icon (`cpanel/plugin/genhost_cloudbackup.svg`),
+The plugin uses `gryphon-icon.svg` as its cPanel menu icon (`cpanel/plugin/gryphon_backup.svg`),
 and the sign-in page (`relay/callback.php`) shows `gryphon-mark.svg`.
 
 ## Colours

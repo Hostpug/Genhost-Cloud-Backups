@@ -1,10 +1,10 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
-use GenHost\CloudBackup\Dest\Destination;
-use GenHost\CloudBackup\Dest\Ftp;
+use Gryphon\Backup\Dest\Destination;
+use Gryphon\Backup\Dest\Ftp;
 
 /**
  * The list of this account's backups in one storage, read live from the storage itself.
@@ -41,10 +41,6 @@ final class Catalog
         }
         if (preg_match('/^(homedir|mysql)-' . $u . '-(\d{4})-(\d{2})-(\d{2})_(\d{2})-(\d{2})-(\d{2})\.tar\.gz$/D', $name, $m)) {
             return self::at($m[1] === 'mysql' ? 'databases' : 'homedir', (int) $m[2], (int) $m[3], (int) $m[4], (int) $m[5], (int) $m[6], (int) $m[7]);
-        }
-        // Names used by version 1.0.0.
-        if (preg_match('/^genhost_' . $u . '_[A-Za-z0-9]{1,40}_(full|homedir|databases)_(\d{4})(\d{2})(\d{2})-(\d{2})(\d{2})(\d{2})\.tar(\.gz)?$/D', $name, $m)) {
-            return self::at($m[1], (int) $m[2], (int) $m[3], (int) $m[4], (int) $m[5], (int) $m[6], (int) $m[7]);
         }
         return null;
     }

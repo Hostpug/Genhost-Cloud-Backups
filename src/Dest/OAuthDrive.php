@@ -1,13 +1,13 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup\Dest;
+namespace Gryphon\Backup\Dest;
 
-use GenHost\CloudBackup\Log;
-use GenHost\CloudBackup\Net;
-use GenHost\CloudBackup\OAuth;
-use GenHost\CloudBackup\RetryableError;
-use GenHost\CloudBackup\UserError;
+use Gryphon\Backup\Log;
+use Gryphon\Backup\Net;
+use Gryphon\Backup\OAuth;
+use Gryphon\Backup\RetryableError;
+use Gryphon\Backup\UserError;
 
 /** Shared token handling for Google Drive and OneDrive. */
 abstract class OAuthDrive implements Destination

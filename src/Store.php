@@ -1,10 +1,10 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /**
- * One JSON file per cPanel account in /var/cpanel/genhost-cloudbackup/users (root 0700, files 0600).
+ * One JSON file per cPanel account in /var/cpanel/gryphon-backup/users (root 0700, files 0600).
  * Secrets inside are always encrypted (see Crypto). Writes are atomic and serialised by a lock.
  */
 final class Store

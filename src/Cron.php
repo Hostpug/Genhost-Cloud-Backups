@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /**
  * Runs every 5 minutes from /etc/cron.d. Due jobs are put on the server-wide Queue, and up to

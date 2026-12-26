@@ -1,12 +1,12 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup\Dest;
+namespace Gryphon\Backup\Dest;
 
-use GenHost\CloudBackup\Log;
-use GenHost\CloudBackup\Net;
-use GenHost\CloudBackup\RetryableError;
-use GenHost\CloudBackup\UserError;
+use Gryphon\Backup\Log;
+use Gryphon\Backup\Net;
+use Gryphon\Backup\RetryableError;
+use Gryphon\Backup\UserError;
 
 /**
  * Bunny Storage (bunny.net), the customer's own storage zone, through its HTTP API.

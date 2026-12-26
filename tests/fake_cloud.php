@@ -6,7 +6,7 @@ declare(strict_types=1);
 require __DIR__ . '/../src/bootstrap.php';
 restore_error_handler();
 
-use GenHost\CloudBackup\Dest\S3;
+use Gryphon\Backup\Dest\S3;
 
 const AK = 'AKIDTESTKEY12345';
 const SK = 'test/Secret+Key=123';

@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /** Plain-text notice to the account's contact address, through the local sendmail. */
 final class Mailer

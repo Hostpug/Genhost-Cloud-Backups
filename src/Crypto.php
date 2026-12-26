@@ -1,13 +1,13 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /**
  * Encryption for every saved secret (passwords, keys, tokens).
  *
  * AES-256-GCM with a random 96-bit nonce per value. The key is derived (HKDF-SHA256) from a
- * 32-byte master key in /etc/genhost-cloudbackup/master.key (root, 0600), which never sits next
+ * 32-byte master key in /etc/gryphon-backup/master.key (root, 0600), which never sits next
  * to the data it protects. Each value is bound to its owner, destination and field through the
  * GCM associated data, so a ciphertext copied into another account or field will not decrypt.
  */
@@ -57,7 +57,7 @@ final class Crypto
         if (!is_string($raw) || strlen($raw) !== 32) {
             throw new \RuntimeException('The encryption key is damaged.');
         }
-        self::$key = hash_hkdf('sha256', $raw, 32, 'genhost-cloudbackup/v1/secrets');
+        self::$key = hash_hkdf('sha256', $raw, 32, 'gryphon-backup/v1/secrets');
         return self::$key;
     }
 

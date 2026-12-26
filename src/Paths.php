@@ -1,7 +1,7 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
 /** Where everything lives. The GCB_* overrides are for the test suite. */
 final class Paths
@@ -15,13 +15,13 @@ final class Paths
     /** Root-only state: per-user settings (secrets encrypted), pending sign-ins, locks. */
     public static function data(): string
     {
-        return self::env('GCB_DATA_DIR', '/var/cpanel/genhost-cloudbackup');
+        return self::env('GCB_DATA_DIR', '/var/cpanel/gryphon-backup');
     }
 
     /** Root-only configuration and the encryption key, kept apart from the data. */
     public static function etc(): string
     {
-        return self::env('GCB_ETC_DIR', '/etc/genhost-cloudbackup');
+        return self::env('GCB_ETC_DIR', '/etc/gryphon-backup');
     }
 
     /** Prefix for system files such as /var/cpanel/users (tests point it at a fake tree). */
@@ -32,7 +32,7 @@ final class Paths
 
     public static function log(): string
     {
-        return self::env('GCB_LOG', '/var/log/genhost-cloudbackup.log');
+        return self::env('GCB_LOG', '/var/log/gryphon-backup.log');
     }
 
     public static function users(): string

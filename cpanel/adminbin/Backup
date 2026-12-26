@@ -1,9 +1,9 @@
 #!/usr/local/cpanel/3rdparty/bin/perl
-# GenHost Cloud Backups: AdminBin (runs as root, called by cPanel for the logged-in user).
+# Gryphon Backup: AdminBin (runs as root, called by cPanel for the logged-in user).
 #
 # cPanel tells us WHO is calling (get_caller_username); the request can never choose the account.
 # We pass the request to the PHP engine on stdin and return its JSON answer.
-package bin::admin::GenHost::CloudBackup;
+package bin::admin::Gryphon::Backup;
 
 use strict;
 use warnings;
@@ -16,7 +16,7 @@ use Symbol     ();
 use Cpanel::JSON ();
 
 my $PHP    = '@PHP@';
-my $ENGINE = '/usr/local/genhost-cloudbackup/bin/engine.php';
+my $ENGINE = '/usr/local/gryphon-backup/bin/engine.php';
 my $MAX_IN = 65536;
 
 __PACKAGE__->run() if !caller;

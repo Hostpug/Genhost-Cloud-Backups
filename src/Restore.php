@@ -1,9 +1,9 @@
 <?php
 declare(strict_types=1);
 
-namespace GenHost\CloudBackup;
+namespace Gryphon\Backup;
 
-use GenHost\CloudBackup\Dest\Destination;
+use Gryphon\Backup\Dest\Destination;
 
 /**
  * Restores one backup from a storage into the customer's own account.
