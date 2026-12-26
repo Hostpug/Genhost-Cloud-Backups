@@ -4,9 +4,10 @@ declare(strict_types=1);
 
 namespace Gryphon\Backup;
 
-const VERSION = '1.8.12';
+const VERSION = '1.8.13';
 const FEATURE = 'gryphon_backup';
 
+// @bundle-skip-start (the single-file release already holds every class)
 require_once __DIR__ . '/Errors.php';
 
 spl_autoload_register(static function (string $class): void {
@@ -19,6 +20,7 @@ spl_autoload_register(static function (string $class): void {
         require $file;
     }
 });
+// @bundle-skip-end
 
 // Every warning becomes an exception, so a failed fopen/rename can never be ignored by accident.
 set_error_handler(static function (int $no, string $msg, string $file, int $line): bool {

@@ -291,6 +291,26 @@ How it stays safe (the archive is untrusted: the customer controls the storage):
 - **Home folder**: extract the archive into the home directory (or let the customer upload and extract it in File Manager).
 - **Databases**: the archive holds one `.sql` file per database; import with phpMyAdmin or `mysql`.
 
+## Release build (one file to encode)
+The code stays split in `src/` for editing and testing. For a release, every engine class is joined
+into **one file**, so only that file needs ionCube encoding:
+
+1. `php tools/build-release.php` → `dist/gryphon-backup-VERSION/` with `bin/engine.php` (the whole
+   engine, 36 files in one) plus the installer and cPanel files. The build stops if anything in the
+   sources is not what it expects, then loads the result to check every class is there.
+2. Run the tests on the built file: `GCB_TEST_ENGINE=dist/gryphon-backup-VERSION/bin/engine.php php tests/run.php`
+3. Encode `dist/gryphon-backup-VERSION/bin/engine.php` with the ionCube Encoder (PHP 8.1–8.3 target),
+   replacing it in place. Run step 2 again on the encoded file where the ionCube Loader is installed.
+4. Ship the `dist/gryphon-backup-VERSION/` folder; `bash install.sh` in it works as before.
+
+Nothing else needs encoding: `index.live.php` is a 17-line loader run by cPanel's own PHP, `app.js`,
+the AdminBin and the UAPI module hold no license logic, and `relay/` and `whmcs/` never leave your own servers.
+
+`install.sh` notices the layout: with no `src/` folder it installs only `bin/engine.php` and removes
+any `src/` left by an earlier install. When the engine is encoded it picks an ea-php 8.1–8.3 that has
+the ionCube Loader (cPanel's own PHP normally has none) and stops with a clear message if there is none.
+That PHP is also the one written into the AdminBin and the cron lines.
+
 ## Tests
 
 ```bash

@@ -29,7 +29,20 @@ warn() { printf 'WARNING: %s\n' "$*" >&2; }
 [ -x "$CPERL" ] || die "cPanel's Perl was not found."
 [ -d /etc/cron.d ] || die "/etc/cron.d was not found."
 
-for f in bin/engine.php src/bootstrap.php cpanel/adminbin/Backup cpanel/adminbin/Backup.conf \
+# Two layouts: the source tree (src/ + bin/engine.php), or the release from tools/build-release.php
+# (no src/: every class is inside bin/engine.php, which may be ionCube-encoded).
+if [ -d "$SRC/src" ]; then
+    LAYOUT=source
+    [ -f "$SRC/src/bootstrap.php" ] || die "Missing src/bootstrap.php. Run this script from the unpacked folder."
+else
+    LAYOUT=single
+fi
+ENCODED=0
+if [ -f "$SRC/bin/engine.php" ] && head -c 8192 "$SRC/bin/engine.php" | grep -aq 'ionCube'; then
+    ENCODED=1
+fi
+
+for f in bin/engine.php cpanel/adminbin/Backup cpanel/adminbin/Backup.conf \
          cpanel/uapi/GryphonBackup.pm cpanel/frontend/index.live.php cpanel/frontend/app.js \
          cpanel/frontend/app.css cpanel/plugin/install.json cpanel/plugin/gryphon_backup.svg; do
     [ -f "$SRC/$f" ] || die "Missing $f. Run this script from the unpacked folder."
@@ -38,6 +51,8 @@ done
 # --- Pick a PHP 8 with what the engine needs -------------------------------------------
 PHP=""
 NEED='PHP_VERSION_ID >= 80000 && extension_loaded("curl") && extension_loaded("openssl") && extension_loaded("json") && in_array("aes-256-gcm", openssl_get_cipher_methods(), true)'
+# An encoded engine only runs where the ionCube Loader is loaded (cPanel's own PHP usually has none).
+[ "$ENCODED" -eq 0 ] || NEED="$NEED"' && extension_loaded("ionCube Loader")'
 # First choice: one that also has mysqli (database restores send SQL through it, never the mysql client).
 for want in ' && extension_loaded("mysqli")' ''; do
     for cand in /usr/local/cpanel/3rdparty/bin/php /opt/cpanel/ea-php83/root/usr/bin/php \
@@ -49,7 +64,11 @@ for want in ' && extension_loaded("mysqli")' ''; do
         fi
     done
 done
+if [ -z "$PHP" ] && [ "$ENCODED" -eq 1 ]; then
+    die "The engine is ionCube-encoded, but no PHP 8.1-8.3 here has the ionCube Loader (with curl and openssl). Install the ionCube Loader for ea-php83, ea-php82 or ea-php81 (WHM > EasyApache 4), then run this again."
+fi
 [ -n "$PHP" ] || die "No PHP 8 with the curl and openssl extensions was found (tried cPanel's PHP and ea-php81..83)."
+[ "$ENCODED" -eq 0 ] || echo "The engine is ionCube-encoded; this PHP has the ionCube Loader."
 echo "Using PHP: $PHP ($("$PHP" -r 'echo PHP_VERSION;'))"
 "$PHP" -r 'exit(extension_loaded("mysqli") ? 0 : 1);' || warn "No PHP with the mysqli extension was found: customers cannot restore databases until one is installed (e.g. ea-php83-php-mysqlnd)."
 
@@ -60,9 +79,12 @@ command -v mysqldump >/dev/null || command -v mariadb-dump >/dev/null || warn "m
 command -v ssh-keyscan >/dev/null || warn "ssh-keyscan not found: SFTP will not be offered."
 [ -x /usr/sbin/sendmail ] || warn "/usr/sbin/sendmail not found: e-mail notices will not be sent."
 
-for f in "$SRC"/src/*.php "$SRC"/src/Dest/*.php "$SRC"/bin/engine.php; do
-    "$PHP" -l "$f" >/dev/null || die "PHP syntax error in $f"
-done
+if [ "$LAYOUT" = source ]; then
+    for f in "$SRC"/src/*.php "$SRC"/src/Dest/*.php; do
+        "$PHP" -l "$f" >/dev/null || die "PHP syntax error in $f"
+    done
+fi
+"$PHP" -l "$SRC/bin/engine.php" >/dev/null || die "PHP syntax error in bin/engine.php"
 
 # --- License ---------------------------------------------------------------------------------
 # Activated with the engine from this folder, before anything is installed.
@@ -82,11 +104,20 @@ fi
 
 # --- Engine (root only) ------------------------------------------------------------------
 echo "Installing the engine to $APP_DIR"
-install -d -m 0700 -o root -g root "$APP_DIR" "$APP_DIR/src" "$APP_DIR/src/Dest" "$APP_DIR/bin"
-rm -f "$APP_DIR"/src/*.php "$APP_DIR"/src/Dest/*.php
-install -m 0600 -o root -g root "$SRC"/src/*.php "$APP_DIR/src/"
-install -m 0600 -o root -g root "$SRC"/src/Dest/*.php "$APP_DIR/src/Dest/"
-install -m 0600 -o root -g root "$SRC/bin/engine.php" "$APP_DIR/bin/engine.php"
+install -d -m 0700 -o root -g root "$APP_DIR" "$APP_DIR/bin"
+if [ "$LAYOUT" = source ]; then
+    install -d -m 0700 -o root -g root "$APP_DIR/src" "$APP_DIR/src/Dest"
+    rm -f "$APP_DIR"/src/*.php "$APP_DIR"/src/Dest/*.php
+    install -m 0600 -o root -g root "$SRC"/src/*.php "$APP_DIR/src/"
+    install -m 0600 -o root -g root "$SRC"/src/Dest/*.php "$APP_DIR/src/Dest/"
+fi
+# The engine goes in under a temporary name and replaces the old one in one step (cron never runs half a file).
+install -m 0600 -o root -g root "$SRC/bin/engine.php" "$APP_DIR/bin/engine.php.new"
+mv -f "$APP_DIR/bin/engine.php.new" "$APP_DIR/bin/engine.php"
+if [ "$LAYOUT" = single ]; then
+    # Source files from an earlier install are no longer used (and would only expose the code).
+    rm -rf "$APP_DIR/src"
+fi
 
 "$PHP" "$APP_DIR/bin/engine.php" check || die "The engine self-check failed."
 "$PHP" "$APP_DIR/bin/engine.php" init

@@ -35,8 +35,23 @@ file_put_contents("$T/sys/etc/passwd", "alice:x:1001:1001::/home/alice:/bin/bash
 $PHP = PHP_BINARY;
 $GNU = getenv('GCB_GNU_BIN') ?: 'C:/Program Files/Git/usr/bin';
 $fakes = __DIR__ . '/fakes.php';
-$portCloud = 18000 + random_int(0, 999);
-$portRelay = $portCloud + 1000;
+// Three local servers on ports nobody is listening on (a server left over from an earlier run must
+// never answer for this one). Licence checks and sign-ins get their own fake server ($portAuth), so a
+// slow storage upload in a background worker cannot make them time out.
+function portFree(int $port): bool
+{
+    $s = @fsockopen('127.0.0.1', $port, $en, $es, 0.2);
+    if ($s) {
+        fclose($s);
+        return false;
+    }
+    return true;
+}
+do {
+    $portCloud = 18000 + random_int(0, 999);
+    $portRelay = $portCloud + 1000;
+    $portAuth = $portCloud + 2000;
+} while (!portFree($portCloud) || !portFree($portRelay) || !portFree($portAuth));
 $env = [
     'GCB_TEST' => '1',
     'GCB_NO_SPAWN' => '1',
@@ -68,10 +83,10 @@ $env = [
     'FAKE_CAGED' => 'alice',
     'FAKE_HOME_MAP' => "$T/home",
     'GCB_EP_GOOGLE_AUTH' => 'https://accounts.example/auth',
-    'GCB_EP_GOOGLE_TOKEN' => "http://127.0.0.1:$portCloud/token",
+    'GCB_EP_GOOGLE_TOKEN' => "http://127.0.0.1:$portAuth/token",
     'GCB_EP_GOOGLE_API' => "http://127.0.0.1:$portCloud/google",
     'GCB_EP_MS_AUTH' => 'https://login.example/auth',
-    'GCB_EP_MS_TOKEN' => "http://127.0.0.1:$portCloud/token",
+    'GCB_EP_MS_TOKEN' => "http://127.0.0.1:$portAuth/token",
     'GCB_EP_MS_GRAPH' => "http://127.0.0.1:$portCloud/ms",
     'FAKE_DATA' => "$T/fake",
     'GCB_FAKE_SQL' => "$T/fake/mysql.log",
@@ -90,14 +105,14 @@ file_put_contents("$T/relay-config.php", '<?php return ' . var_export([
     'secret' => $relaySecret,
     'storage' => "$T/relaydata",
     'brand' => 'Gryphon Test',
-    'whmcs_verify_url' => "http://127.0.0.1:$portCloud/whmcs/verify.php",
+    'whmcs_verify_url' => "http://127.0.0.1:$portAuth/whmcs/verify.php",
     'whmcs_secret' => 'whmcs-licensing-secret-x',
     'google_client_id' => 'gid', 'google_client_secret' => 'client-secret-x',
     'microsoft_client_id' => 'mid', 'microsoft_client_secret' => 'client-secret-x',
     'allow_http' => true,
-    'endpoints' => ['google_token' => "http://127.0.0.1:$portCloud/token", 'ms_token' => "http://127.0.0.1:$portCloud/token"],
+    'endpoints' => ['google_token' => "http://127.0.0.1:$portAuth/token", 'ms_token' => "http://127.0.0.1:$portAuth/token"],
 ], true) . ';');
-file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active', 'GB-TEST-ACTIVE-2' => 'Active', 'GB-TEST-BADSIG' => 'BadSig', 'GB-TEST-SUSP' => 'Suspended']));
+setWhmcs(['GB-TEST-ACTIVE-1' => 'Active', 'GB-TEST-ACTIVE-2' => 'Active', 'GB-TEST-BADSIG' => 'BadSig', 'GB-TEST-SUSP' => 'Suspended']);
 file_put_contents("$T/etc/config.json", json_encode([
     'relay_url' => "http://127.0.0.1:$portRelay",
     'staging_dir' => "$T/staging",
@@ -110,7 +125,25 @@ file_put_contents("$T/etc/config.json", json_encode([
     'exclude_add' => ['/admin-extra', '../bad'],
 ]));
 
-require __DIR__ . '/../src/bootstrap.php';
+// GCB_TEST_ENGINE=dist/.../bin/engine.php runs every test against the single-file release (also after ionCube).
+$TEST_ENGINE = (string) getenv('GCB_TEST_ENGINE');
+if ($TEST_ENGINE !== '') {
+    if (!is_file($TEST_ENGINE)) {
+        fwrite(STDERR, "GCB_TEST_ENGINE: no such file: $TEST_ENGINE\n");
+        exit(1);
+    }
+    define('GRYPHON_NO_MAIN', true);
+    require $TEST_ENGINE;
+    echo "Testing the single-file release: $TEST_ENGINE\n";
+} else {
+    require __DIR__ . '/../src/bootstrap.php';
+}
+
+// The engine hides PHP errors (display_errors off); a test run must still say why it stopped.
+set_exception_handler(static function (\Throwable $e): void {
+    fwrite(STDERR, "\nTEST RUN STOPPED: " . get_class($e) . ': ' . $e->getMessage() . "\n" . $e->getTraceAsString() . "\n");
+    exit(255);
+});
 
 $pass = $fail = 0;
 function check(string $name, bool $ok, string $extra = ''): void
@@ -177,7 +210,34 @@ function startServer(string $docroot, int $port, ?string $router)
 function fakeState(): array
 {
     global $T;
-    return json_decode((string) @file_get_contents("$T/fake/state.json"), true) ?: [];
+    // Read under a shared lock: the fake server rewrites this file under an exclusive one, and on
+    // Windows a read during that write fails or sees half a file.
+    for ($i = 0; $i < 100; $i++) {
+        $fh = @fopen("$T/fake/state.json", 'r');
+        if ($fh) {
+            $raw = flock($fh, LOCK_SH) ? stream_get_contents($fh) : false;
+            fclose($fh);
+            if (is_string($raw)) {
+                return json_decode($raw, true) ?: [];
+            }
+        }
+        usleep(20000);
+    }
+    return [];
+}
+/** Sets the fake WHMCS answers in one step (write, then rename), so the fake server never reads half a file. */
+function setWhmcs(array $map): void
+{
+    global $T;
+    $tmp = "$T/fake/whmcs.json.tmp";
+    file_put_contents($tmp, json_encode($map));
+    for ($i = 0; $i < 100; $i++) {
+        if (@rename($tmp, "$T/fake/whmcs.json")) {
+            return;
+        }
+        usleep(20000);
+    }
+    throw new RuntimeException('could not replace whmcs.json');
 }
 
 Crypto::generateKeyFile();
@@ -328,7 +388,7 @@ check('log redacts registered secrets', strpos(Log::redact('x SuperSecretValue12
 check('log redacts bearer tokens', strpos(Log::redact('Authorization: Bearer abc.def'), 'abc.def') === false);
 check('log is one line', strpos(Log::redact("a\nb"), "\n") === false);
 
-echo "\nEnd-to-end tests (fake cloud on :$portCloud, relay on :$portRelay)\n";
+echo "\nEnd-to-end tests (fake cloud on :$portCloud, relay on :$portRelay, licence and sign-in on :$portAuth)\n";
 // --- queue order and limits
 @unlink("$T/data/queue.json");
 Queue::add('alice', 'backup', 'sched1', false);
@@ -388,9 +448,10 @@ Store::update('alice', function (array &$d) { unset($d['marks']['memdest']); });
 
 $cloud = startServer(__DIR__, $portCloud, __DIR__ . '/fake_cloud.php');
 $relay = startServer(dirname(__DIR__) . '/relay', $portRelay, null);
+$auth = startServer(__DIR__, $portAuth, __DIR__ . '/fake_cloud.php');
 // Stop the test servers even when the run dies (time limit, fatal error), so none are left running.
-register_shutdown_function(static function () use ($cloud, $relay): void {
-    foreach ([$cloud, $relay] as $p) {
+register_shutdown_function(static function () use ($cloud, $relay, $auth): void {
+    foreach ([$cloud, $relay, $auth] as $p) {
         if (is_resource($p) && proc_get_status($p)['running']) {
             proc_terminate($p);
         }
@@ -1011,9 +1072,11 @@ try {
     check('activation: unsigned "Active" answer from WHMCS refused', throws(fn () => License::activate('GB-TEST-BADSIG'), 'not valid'));
     check('activation: suspended key refused', throws(fn () => License::activate('GB-TEST-SUSP'), 'suspended'));
     check('activation: malformed key refused before any request', throws(fn () => License::activate("x\n<status>Active"), 'does not look like'));
-    file_put_contents("$T/fake/whmcs.json", json_encode(['_down' => true]));
-    check('activation: WHMCS unreachable explained', throws(fn () => License::activate('GB-TEST-ACTIVE-1'), 'could not be reached'));
-    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active', 'GB-TEST-ACTIVE-2' => 'Active', 'GB-TEST-SUSP' => 'Suspended']));
+    setWhmcs(['_down' => true]);
+    $t0 = microtime(true);
+    $downErr = errorOf(fn () => License::activate('GB-TEST-ACTIVE-1'));
+    check('activation: WHMCS unreachable explained', stripos($downErr, 'could not be reached') !== false, sprintf('%.1fs: %s', microtime(true) - $t0, $downErr));
+    setWhmcs(['GB-TEST-ACTIVE-1' => 'Active', 'GB-TEST-ACTIVE-2' => 'Active', 'GB-TEST-SUSP' => 'Suspended']);
     check('no license file was written by failed activations', !is_file("$T/etc/license.json"));
     $ls = License::activate('GB-TEST-ACTIVE-1');
     $lc = licenseCreds();
@@ -1139,7 +1202,7 @@ try {
     check('the relay stores no tokens', !preg_match('/rt-[12]|at-[12]|good-code/', implode('', array_map('file_get_contents', glob("$T/relaydata/servers/*.json") ?: []))));
 
     // --- suspended license: everything stops
-    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Suspended', 'GB-TEST-ACTIVE-2' => 'Active']));
+    setWhmcs(['GB-TEST-ACTIVE-1' => 'Suspended', 'GB-TEST-ACTIVE-2' => 'Active']);
     $ls = License::status(true);
     check('suspension seen at the next check', $ls['active'] === false && $ls['status'] === 'Suspended');
     $st = api('alice', 'status');
@@ -1156,9 +1219,9 @@ try {
     @unlink("$T/data/queue.json");
     Cron::enqueueDue(time());
     check('suspended: cron queues no scheduled backups', Queue::waiting() === 0);
-    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Expired']));
+    setWhmcs(['GB-TEST-ACTIVE-1' => 'Expired']);
     check('expired/cancelled license explained', strpos(License::status(true)['message'], 'expired or was cancelled') !== false);
-    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active']));
+    setWhmcs(['GB-TEST-ACTIVE-1' => 'Active']);
     check('reactivated in WHMCS: works again at the next check', License::status(true)['active'] === true && !throws(fn () => api('alice', 'dest_test', ['id' => $gid])));
     Cron::enqueueDue(time());
     check('...and the missed scheduled backup is queued', Queue::position('alice', 'backup', $gjob['id']) !== null);
@@ -1170,7 +1233,7 @@ try {
         $r = Net::http('POST', "http://127.0.0.1:$portRelay/notify.php", ['Content-Type: application/json', 'X-GCB-Signature: ' . hash_hmac('sha256', 'gcb-notify|' . $b, $secret)], $b);
         return ['status' => $r['status'], 'json' => json_decode($r['body'], true) ?: []];
     };
-    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Suspended']));
+    setWhmcs(['GB-TEST-ACTIVE-1' => 'Suspended']);
     check('without the hook the service keeps its hourly answer', relaySigned($lc['server_id'], $lc['server_secret'], ['action' => 'status'])['json']['active'] === true);
     check('hook: wrong secret refused', $notify('GB-TEST-ACTIVE-1', 'suspend', 'wrong-secret-12345')['status'] === 403);
     check('hook: old (replayed) call refused', $notify('GB-TEST-ACTIVE-1', 'suspend', 'whmcs-licensing-secret-x', time() - 900)['status'] === 401);
@@ -1186,7 +1249,7 @@ try {
     ob_end_clean();
     check('license-tick runs', $tick === 0);
     check('hook: other products\' keys are ignored', ($notify('OTHER-PRODUCT-KEY', 'suspend')['json']['known'] ?? null) === false);
-    file_put_contents("$T/fake/whmcs.json", json_encode(['GB-TEST-ACTIVE-1' => 'Active']));
+    setWhmcs(['GB-TEST-ACTIVE-1' => 'Active']);
     check('hook: unsuspension counts at once', ($notify('GB-TEST-ACTIVE-1', 'unsuspend')['json']['status'] ?? '') === 'Active' && License::status(true)['active'] === true);
 
     // --- license service unreachable: the last answer counts for 7 days
@@ -1273,6 +1336,7 @@ try {
 } finally {
     proc_terminate($cloud);
     proc_terminate($relay);
+    proc_terminate($auth);
 }
 
 echo "\n$pass passed, $fail failed\n";
