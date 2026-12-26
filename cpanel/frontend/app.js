@@ -837,10 +837,9 @@
                     el('tbody', {}, data.files.map(function (f) {
                         return el('tr', { class: f.locked ? 'gcb-locked' : null },
                             el('td', {},
-                                el('div', { class: 'gcb-cell-head' }, el('strong', { class: 'gcb-cell-title', text: f.type_text }),
-                                    f.incremental ? chip('idle', 'Incremental') : null,
+                                el('div', { class: 'gcb-cell-head' }, el('strong', { class: 'gcb-cell-title', title: f.name, text: f.type_text.replace(/ \(changes #\d+\)$/, '') }),
+                                    f.incremental ? el('span', { class: 'gcb-chip gcb-chip-idle', title: 'Only the files changed since the previous backup' }, 'Incremental') : null,
                                     f.locked ? el('span', { class: 'gcb-chip gcb-chip-lock', title: 'Kept when old backups are removed' }, icon('lock'), 'Locked') : null),
-                                el('span', { class: 'gcb-mono gcb-sub', text: f.name }),
                                 f.note ? el('span', { class: 'gcb-file-note' }, icon('note'), el('span', { text: f.note })) : null),
                             el('td', { class: 'gcb-nowrap', text: f.time_text }),
                             el('td', { class: 'gcb-nowrap gcb-right', text: f.size_text || '\u2013' }),
@@ -852,7 +851,7 @@
                                 iconOnly('note', f.note ? 'Edit note' : 'Add note', '', function () { noteForm(d, f, data); }))));
                     })))));
             }
-            body.appendChild(el('p', { class: 'gcb-note-line', text: (loading ? 'Checking the storage\u2026 ' : '') + (data.scanned_text ? 'Last checked: ' + data.scanned_text + '. ' : '') + 'Backups deleted directly in the storage no longer appear here.' }));
+            body.appendChild(el('p', { class: 'gcb-note-line', text: (loading ? 'Checking the storage\u2026 ' : '') + (data.scanned_text ? 'Last checked: ' + data.scanned_text : '') }));
         }
 
         redrawList = function (data) { if (body.isConnected) { draw(data, false); } };
