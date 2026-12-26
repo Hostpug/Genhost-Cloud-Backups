@@ -678,7 +678,7 @@
     function destLines(d) {
         var s = d.settings || {};
         if (d.type === 's3') {
-            return [['Service', s.endpoint || 'Amazon S3 (' + s.region + ')'], ['Bucket', s.bucket], ['Backup path', '/' + (s.prefix || '')], ['Access key', d.access_key_hint || '']];
+            return [['Service', s.endpoint || 'Amazon S3 (' + s.region + ')'], ['Bucket', s.bucket], ['Backup path', '/' + (s.prefix || '')]];
         }
         if (d.type === 'bunny') {
             return [['Storage zone', s.zone + ' (' + (d.region_text || s.host) + ')'], ['Backup path', '/' + (s.folder || '')]];
@@ -692,42 +692,43 @@
         return lines;
     }
 
-    /** Disk usage in the style hosting panels use: "183.41 GB used / 5.00 TB total (4.82 TB free)". */
+    /** Disk usage, kept short: "51.70 MB / 15.00 GB", a bar and the free space; details are in the tooltip. */
     function usageCell(d) {
         var q = d.quota;
-        var kids = [];
         var files = d.backups_count !== undefined ? ' (' + d.backups_count + ' file' + (d.backups_count === 1 ? '' : 's') + ')' : '';
+        var tip = [];
+        if (d.backups_size_text) { tip.push('Backups: ' + d.backups_size_text + files); }
+        var checked = q ? q.checked_text : d.backups_checked_text;
+        if (checked) { tip.push('Updated: ' + checked); }
+        var box = el('div', { class: 'gcb-usage-box', title: tip.join('\n') || null });
         if (q) {
-            kids.push(el('span', { class: 'gcb-usage-text', text: q.used_text + ' used' + (q.total_text ? ' / ' + q.total_text + ' total (' + q.free_text + ' free)' : '') }));
+            box.appendChild(el('span', { class: 'gcb-usage-text', text: q.total_text ? q.used_text + ' / ' + q.total_text : q.used_text + ' used' }));
             if (q.percent !== null && q.percent !== undefined) {
                 var bar = el('span', { class: 'gcb-bar-fill' + (q.percent >= 90 ? ' gcb-bar-bad' : q.percent >= 75 ? ' gcb-bar-warn' : '') });
                 bar.style.width = Math.max(2, q.percent) + '%';
-                kids.push(el('span', { class: 'gcb-bar', role: 'img', 'aria-label': q.percent + '% used', title: q.percent + '% used' }, bar));
+                box.appendChild(el('span', { class: 'gcb-bar', role: 'img', 'aria-label': q.percent + '% used' }, bar));
             }
-            if (d.backups_size_text) { kids.push(el('span', { class: 'gcb-sub', text: 'Backups: ' + d.backups_size_text + files })); }
-            if (q.checked_text) { kids.push(el('span', { class: 'gcb-updated', text: 'Last updated: ' + q.checked_text })); }
-            return kids;
+            if (q.free_text) { box.appendChild(el('span', { class: 'gcb-sub', text: q.free_text + ' free' })); }
+            return box;
         }
-        if (d.backups_size_text) {
-            kids.push(el('span', { class: 'gcb-usage-text', text: d.backups_size_text + ' used by backups' + files }));
-        }
-        if (d.type !== 'gdrive' && d.type !== 'onedrive') { kids.push(el('span', { class: 'gcb-sub', text: 'No fixed space limit' })); }
-        if (d.backups_checked_text) { kids.push(el('span', { class: 'gcb-updated', text: 'Last updated: ' + d.backups_checked_text })); }
-        return kids.length ? kids : '\u2013';
+        if (!d.backups_size_text) { return '\u2013'; }
+        box.appendChild(el('span', { class: 'gcb-usage-text', text: d.backups_size_text }));
+        box.appendChild(el('span', { class: 'gcb-sub', text: 'Used by backups' }));
+        return box;
     }
 
     function speedCell(d) {
         var sp = d.speed;
-        var wait = sp ? sp.next_in : 0;
-        var b = btn('Run speed test', 'sm', function (e) { runSpeedTest(d, e.currentTarget); },
-            { disabled: wait > 0, title: wait > 0 ? 'Available again in ' + Math.ceil(wait / 60) + ' minute' + (wait > 60 ? 's' : '') : 'Uploads and downloads an 8 MB test file, then deletes it' });
-        if (!sp) { return [el('span', { class: 'gcb-sub', style: 'margin: 0 0 6px', text: 'Not tested yet' }), b]; }
-        return [
-            el('div', { class: 'gcb-speed' },
-                el('span', { class: 'gcb-speed-v', title: 'Download' }, icon('down'), sp.down_text),
-                el('span', { class: 'gcb-speed-v', title: 'Upload' }, icon('up'), sp.up_text)),
-            el('span', { class: 'gcb-updated', text: 'Last tested: ' + sp.tested_text }),
-            el('div', { style: 'margin-top: 6px' }, b)];
+        if (!sp) {
+            return btn('Run speed test', 'sm', function (e) { runSpeedTest(d, e.currentTarget); }, { title: 'Uploads and downloads a small test file, then deletes it' });
+        }
+        var row = el('div', { class: 'gcb-speed', title: 'Tested: ' + sp.tested_text },
+            el('span', { class: 'gcb-speed-v', title: 'Download' }, icon('down'), sp.down_text),
+            el('span', { class: 'gcb-speed-v', title: 'Upload' }, icon('up'), sp.up_text));
+        if (sp.next_in <= 0) {
+            row.appendChild(iconOnly('refresh', 'Run speed test again', 'sm', function (e) { runSpeedTest(d, e.currentTarget); }));
+        }
+        return row;
     }
 
     function runSpeedTest(d, b) {

@@ -231,8 +231,8 @@ days (older entries are dropped automatically), can be filtered (backups, restor
 cleared; clearing it never touches backups. A finished restore shows a notice on the Restore tab until
 the customer dismisses it, for 24 hours at most; the Activity log keeps the entry.
 
-The Storage tab shows each storage's **disk usage** the way hosting panels do: "5.00 GB used / 15.00 GB
-total (10.00 GB free)" with a bar, for Google Drive and OneDrive (their APIs report the account's space;
+The Storage tab shows each storage's **disk usage** the way hosting panels do: "5.00 GB / 15.00 GB"
+with a bar and the free space, for Google Drive and OneDrive (their APIs report the account's space;
 refreshed on Test and after each backup). S3, Bunny and FTP have no fixed limit, so they show the space
 used by backups and the file count. **Speed test** uploads a random test file (`speedtest_bytes`) to the
 storage, downloads it back, checks the size and deletes it, then shows download and upload Mbps. It runs
