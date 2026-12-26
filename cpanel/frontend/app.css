@@ -155,10 +155,15 @@ button.gcb-badge:focus-visible { outline: 3px solid rgba(201, 48, 31, .25); outl
 .gcb-sub-bad { color: var(--gcb-red); }
 .gcb-sub-warn { color: #7a5200; }
 .gcb-jobs-table td, .gcb-mid td { vertical-align: middle; }
-.gcb-dl { display: grid; grid-template-columns: auto 1fr; gap: 2px 12px; margin: 0; font-size: 13px; }
-.gcb-dl dt { color: var(--gcb-muted); margin: 0; white-space: nowrap; }
-.gcb-dl dd { margin: 0; overflow-wrap: anywhere; }
-.gcb-usage { min-width: 170px; }
+.gcb-dl { margin: 0; font-size: 13px; min-width: 190px; max-width: 280px; }
+.gcb-dl dt { color: var(--gcb-muted); margin: 0; font-size: 12px; white-space: nowrap; }
+.gcb-dl dd { margin: 0 0 6px; overflow-wrap: anywhere; }
+.gcb-dl dd:last-child { margin-bottom: 0; }
+.gcb-usage { min-width: 200px; }
+.gcb-updated { display: block; font-size: 12px; font-weight: 600; color: #444; margin-top: 3px; }
+.gcb-speed { display: flex; flex-wrap: nowrap; gap: 4px 12px; font-size: 14px; }
+.gcb-speed-v { display: inline-flex; align-items: center; gap: 5px; white-space: nowrap; }
+.gcb-speed-v .gcb-ico { width: 15px; height: 15px; color: #23272e; }
 .gcb-usage-text { display: block; font-size: 13px; }
 .gcb-bar { display: block; height: 6px; border-radius: 3px; background: #e9e9e9; overflow: hidden; margin: 5px 0 3px; max-width: 200px; }
 .gcb-bar-fill { display: block; height: 100%; background: #2e9e57; border-radius: 3px; }

@@ -7,7 +7,7 @@ package Cpanel::API::GryphonBackup;
 use strict;
 use warnings;
 
-our $VERSION = '1.8.6';
+our $VERSION = '1.8.7';
 
 use Cpanel::AdminBin::Call ();
 use Cpanel::JSON           ();
@@ -19,7 +19,7 @@ our %API = (
 my %ACTIONS = map { $_ => 1 } qw(
   status dest_save dest_test dest_delete oauth_start oauth_poll job_save job_delete job_run
   backups_list restore_start backup_mark queue_cancel excludes_save sftp_keygen
-  history_clear restore_dismiss
+  history_clear restore_dismiss dest_speedtest
 );
 
 sub request {

@@ -17,7 +17,7 @@ final class Api
     /** Activity log entries older than this are not shown (and are dropped as new ones come in). */
     private const HISTORY_DAYS = 30;
 
-    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel', 'excludes_save', 'sftp_keygen', 'history_clear', 'restore_dismiss'];
+    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel', 'excludes_save', 'sftp_keygen', 'history_clear', 'restore_dismiss', 'dest_speedtest'];
 
     public static function handle(string $user, string $action, array $p): array
     {
@@ -68,6 +68,8 @@ final class Api
                 return self::historyClear($user);
             case 'restore_dismiss':
                 return self::restoreDismiss($user);
+            case 'dest_speedtest':
+                return self::destSpeedTest($user, $p);
         }
         throw new UserError('Unknown action.');
     }
@@ -207,16 +209,27 @@ final class Api
                 $bytes += is_int($f['size'] ?? null) ? $f['size'] : 0;
             }
             $v['backups_count'] = count($files);
-            $v['backups_size_text'] = Runner::human($bytes);
+            $v['backups_size_text'] = self::size2($bytes);
+            $v['backups_checked_text'] = self::when((int) ($doc['catalog'][$d['id']]['scanned'] ?? 0));
         }
         $q = $s['quota'] ?? null;
         if (is_array($q) && is_int($q['used'] ?? null)) {
             $total = (int) ($q['total'] ?? 0);
             $v['quota'] = [
-                'used_text' => Runner::human((int) $q['used']),
-                'total_text' => $total > 0 ? Runner::human($total) : '',
+                'used_text' => self::size2((int) $q['used']),
+                'total_text' => $total > 0 ? self::size2($total) : '',
+                'free_text' => $total > 0 ? self::size2(max(0, $total - (int) $q['used'])) : '',
                 'percent' => $total > 0 ? min(100, (int) round($q['used'] * 100 / $total)) : null,
                 'checked_text' => self::when((int) ($q['checked'] ?? 0)),
+            ];
+        }
+        $sp = $d['speed'] ?? null;
+        if (is_array($sp) && isset($sp['up'], $sp['down'])) {
+            $v['speed'] = [
+                'down_text' => self::mbpsText((float) $sp['down']),
+                'up_text' => self::mbpsText((float) $sp['up']),
+                'tested_text' => self::when((int) ($sp['tested'] ?? 0)),
+                'next_in' => max(0, (int) ($sp['tested'] ?? 0) + SpeedTest::INTERVAL - time()),
             ];
         }
         try {
@@ -517,6 +530,55 @@ final class Api
         if (count($doc['destinations']) >= $max) {
             throw new UserError("You can save up to $max storage destinations.");
         }
+    }
+
+    private static function destSpeedTest(string $user, array $p): array
+    {
+        $id = Validate::id($p['id'] ?? null, 'destination');
+        $d = Store::read($user)['destinations'][$id] ?? null;
+        if (!is_array($d)) {
+            throw new UserError('Destination not found.');
+        }
+        $wait = (int) ($d['speed']['tested'] ?? 0) + SpeedTest::INTERVAL - time();
+        if ($wait > 0) {
+            throw new UserError('The speed test for this storage can run again in ' . (int) ceil($wait / 60) . ' minute' . ($wait > 60 ? 's' : '') . '.');
+        }
+        // One test at a time per account (each one uploads and downloads a file).
+        $lock = Fs::lockHandle('speedtest-' . $user);
+        if (!flock($lock, LOCK_EX | LOCK_NB)) {
+            fclose($lock);
+            throw new UserError('A speed test is already running. Please wait for it to finish.');
+        }
+        try {
+            $r = SpeedTest::run($user, Factory::build($user, $d));
+        } finally {
+            flock($lock, LOCK_UN);
+            fclose($lock);
+        }
+        Store::update($user, static function (array &$doc) use ($id, $r): void {
+            if (isset($doc['destinations'][$id])) {
+                $doc['destinations'][$id]['speed'] = ['up' => $r['up'], 'down' => $r['down'], 'tested' => time()];
+            }
+        });
+        return ['message' => 'Speed test finished: download ' . self::mbpsText($r['down']) . ', upload ' . self::mbpsText($r['up']) . '.'];
+    }
+
+    private static function mbpsText(float $v): string
+    {
+        return number_format($v, 2) . ' Mbps';
+    }
+
+    /** Sizes with two decimals, as hosting panels show disk space (183.41 GB). */
+    private static function size2(int $bytes): string
+    {
+        $u = ['B', 'KB', 'MB', 'GB', 'TB', 'PB'];
+        $v = (float) max(0, $bytes);
+        $i = 0;
+        while ($v >= 1024 && $i < 5) {
+            $v /= 1024;
+            $i++;
+        }
+        return ($i === 0 ? (string) (int) $v : number_format($v, 2)) . ' ' . $u[$i];
     }
 
     private static function destTest(string $user, array $p): array

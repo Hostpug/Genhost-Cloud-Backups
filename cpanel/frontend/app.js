@@ -52,6 +52,8 @@
         list: '<svg viewBox="0 0 24 24"><path d="M9 6h11M9 12h11M9 18h11" stroke="currentColor" stroke-width="2" stroke-linecap="round"/><circle cx="5" cy="6" r="1.3" fill="currentColor"/><circle cx="5" cy="12" r="1.3" fill="currentColor"/><circle cx="5" cy="18" r="1.3" fill="currentColor"/></svg>',
         alert: '<svg viewBox="0 0 24 24"><path d="M12 4l9 16H3z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/><path d="M12 10v4M12 17v.5" stroke="currentColor" stroke-width="2.2" stroke-linecap="round"/></svg>',
         check: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="9" fill="none" stroke="currentColor" stroke-width="2"/><path d="M8 12.5l2.7 2.7L16 10" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        down: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M12 6.5v10M7.5 12.5L12 17l4.5-4.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
+        up: '<svg viewBox="0 0 24 24"><circle cx="12" cy="12" r="10" fill="currentColor"/><path d="M12 17.5v-10M7.5 11.5L12 7l4.5 4.5" fill="none" stroke="#fff" stroke-width="2.4" stroke-linecap="round" stroke-linejoin="round"/></svg>',
         filter: '<svg viewBox="0 0 24 24"><path d="M4 5h16l-6 7.5V19l-4-2v-4.5z" fill="none" stroke="currentColor" stroke-width="2" stroke-linejoin="round"/></svg>'
     };
 
@@ -690,24 +692,48 @@
         return lines;
     }
 
+    /** Disk usage in the style hosting panels use: "183.41 GB used / 5.00 TB total (4.82 TB free)". */
     function usageCell(d) {
         var q = d.quota;
         var kids = [];
+        var files = d.backups_count !== undefined ? ' (' + d.backups_count + ' file' + (d.backups_count === 1 ? '' : 's') + ')' : '';
         if (q) {
-            kids.push(el('span', { class: 'gcb-usage-text', text: q.total_text ? q.used_text + ' of ' + q.total_text + ' used' : q.used_text + ' used' }));
+            kids.push(el('span', { class: 'gcb-usage-text', text: q.used_text + ' used' + (q.total_text ? ' / ' + q.total_text + ' total (' + q.free_text + ' free)' : '') }));
             if (q.percent !== null && q.percent !== undefined) {
                 var bar = el('span', { class: 'gcb-bar-fill' + (q.percent >= 90 ? ' gcb-bar-bad' : q.percent >= 75 ? ' gcb-bar-warn' : '') });
                 bar.style.width = Math.max(2, q.percent) + '%';
                 kids.push(el('span', { class: 'gcb-bar', role: 'img', 'aria-label': q.percent + '% used', title: q.percent + '% used' }, bar));
             }
+            if (d.backups_size_text) { kids.push(el('span', { class: 'gcb-sub', text: 'Backups: ' + d.backups_size_text + files })); }
+            if (q.checked_text) { kids.push(el('span', { class: 'gcb-updated', text: 'Last updated: ' + q.checked_text })); }
+            return kids;
         }
         if (d.backups_size_text) {
-            kids.push(el('span', { class: q ? 'gcb-sub' : 'gcb-usage-text', text: 'Backups: ' + d.backups_size_text + ' (' + d.backups_count + ' file' + (d.backups_count === 1 ? '' : 's') + ')' }));
+            kids.push(el('span', { class: 'gcb-usage-text', text: d.backups_size_text + ' used by backups' + files }));
         }
-        if (!q && d.type !== 'gdrive' && d.type !== 'onedrive') {
-            kids.push(el('span', { class: 'gcb-sub', text: 'No fixed space limit' }));
-        }
+        if (d.type !== 'gdrive' && d.type !== 'onedrive') { kids.push(el('span', { class: 'gcb-sub', text: 'No fixed space limit' })); }
+        if (d.backups_checked_text) { kids.push(el('span', { class: 'gcb-updated', text: 'Last updated: ' + d.backups_checked_text })); }
         return kids.length ? kids : '\u2013';
+    }
+
+    function speedCell(d) {
+        var sp = d.speed;
+        var wait = sp ? sp.next_in : 0;
+        var b = btn('Run speed test', 'sm', function (e) { runSpeedTest(d, e.currentTarget); },
+            { disabled: wait > 0, title: wait > 0 ? 'Available again in ' + Math.ceil(wait / 60) + ' minute' + (wait > 60 ? 's' : '') : 'Uploads and downloads an 8 MB test file, then deletes it' });
+        if (!sp) { return [el('span', { class: 'gcb-sub', style: 'margin: 0 0 6px', text: 'Not tested yet' }), b]; }
+        return [
+            el('div', { class: 'gcb-speed' },
+                el('span', { class: 'gcb-speed-v', title: 'Download' }, icon('down'), sp.down_text),
+                el('span', { class: 'gcb-speed-v', title: 'Upload' }, icon('up'), sp.up_text)),
+            el('span', { class: 'gcb-updated', text: 'Last tested: ' + sp.tested_text }),
+            el('div', { style: 'margin-top: 6px' }, b)];
+    }
+
+    function runSpeedTest(d, b) {
+        busy(b, true, 'Testing\u2026');
+        api('dest_speedtest', { id: d.id }).then(function (r) { toast(r.message); load(); })
+            .catch(function (err) { busy(b, false); toast(err.message, 'error'); });
     }
 
     function renderStorage() {
@@ -715,7 +741,7 @@
             return emptyState('No storage connected', 'Add a storage destination to receive your backups.', btn('Add storage', 'primary', chooseType));
         }
         return el('div', { class: 'gcb-table-wrap' }, el('table', { class: 'gcb-table gcb-mid' },
-            el('thead', {}, el('tr', {}, el('th', { text: 'Name' }), el('th', { text: 'Location' }), el('th', { text: 'Usage' }), el('th', { text: 'Used by' }), el('th', { text: 'Status' }), el('th', { class: 'gcb-right', text: 'Actions' }))),
+            el('thead', {}, el('tr', {}, el('th', { text: 'Name' }), el('th', { text: 'Location' }), el('th', { text: 'Disk usage' }), el('th', { text: 'Speed test' }), el('th', { text: 'Status' }), el('th', { class: 'gcb-right', text: 'Actions' }))),
             el('tbody', {}, S.destinations.map(function (d) {
                 var st = d.status === 'reconnect' ? chip('bad', 'Sign-in expired') : d.status === 'error' ? chip('bad', 'Problem') : chip('ok', 'Connected');
                 var oauth = d.type === 'gdrive' || d.type === 'onedrive';
@@ -724,11 +750,12 @@
                 return el('tr', {},
                     el('td', {}, el('div', { class: 'gcb-cell-dest' }, el('span', { class: 'gcb-icobox gcb-icobox-xs' }, icon(kind)),
                         el('div', {}, el('strong', { class: 'gcb-cell-title', text: d.label }),
-                            d.label !== KIND_NAMES[kind] ? el('span', { class: 'gcb-sub', text: KIND_NAMES[kind] }) : null))),
+                            d.label !== KIND_NAMES[kind] ? el('span', { class: 'gcb-sub', text: KIND_NAMES[kind] }) : null,
+                            el('span', { class: 'gcb-sub', text: used ? 'Used by ' + used + ' backup job' + (used === 1 ? '' : 's') : 'Not used by any backup job' })))),
                     el('td', {}, el('dl', { class: 'gcb-dl' }, destLines(d).map(function (l) { return [el('dt', { text: l[0] }), el('dd', { text: l[1] })]; }),
                         d.fingerprints && d.fingerprints.length ? [el('dt', { text: 'Server key' }), el('dd', { class: 'gcb-mono', text: d.fingerprints[0] })] : null)),
                     el('td', { class: 'gcb-usage' }, usageCell(d)),
-                    el('td', { class: 'gcb-nowrap', text: used ? used + ' Backup job' + (used === 1 ? '' : 's') : 'Not used' }),
+                    el('td', { class: 'gcb-nowrap' }, speedCell(d)),
                     el('td', {}, st),
                     el('td', { class: 'gcb-right' }, el('div', { class: 'gcb-row-actions' },
                         btn('Test', '', function (e) { testDest(d, e.currentTarget); }, { title: 'Test the connection' }),

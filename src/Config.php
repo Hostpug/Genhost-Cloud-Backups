@@ -35,6 +35,8 @@ final class Config
             'notify_from' => '',
             // SFTP keys the plugin makes: auto (ed25519 when the SSH library supports it, else RSA 4096), ed25519 or rsa.
             'sftp_key_type' => 'auto',
+            // Size of the file the storage speed test uploads and downloads (1 to 64 MB). 8 MB.
+            'speedtest_bytes' => 8388608,
         ];
     }
 

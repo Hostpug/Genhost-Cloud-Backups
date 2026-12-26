@@ -160,7 +160,8 @@ to `https://auth.gryphonbackup.com`).
 Other settings (defaults in `src/Config.php`): `brand` (name in notification e-mails, default "Gryphon Backup"), `allow_plain_ftp` (false), `max_destinations` (5),
 `max_jobs` (5), `max_retention` (30), `max_parallel` (3: backups + restores + copies running at once on the server), `manual_runs_per_day` (3), `restores_per_day` (5),
 `staging_dir` (`/home/.gryphon-backup`), `min_free_bytes` (2 GB), `notify_from`, `sftp_key_type` (`auto`, `ed25519` or `rsa`),
-`mail_skip_bytes` (5 GB), `archive_skip_bytes` (100 MB), `exclude` (the standard list), `exclude_add` ([]).
+`mail_skip_bytes` (5 GB), `archive_skip_bytes` (100 MB), `exclude` (the standard list), `exclude_add` ([]), `speedtest_bytes`
+(8 MB, 1–64 MB: the size of the speed test file).
 
 ## Incremental backups (full and home-folder jobs)
 - Tick **Incremental** on a job: the first run is a normal full backup, then each run uploads only new
@@ -229,6 +230,13 @@ jobs**, **Storage**, **Restore**, **Activity log** and **Exclusions**. The Activ
 days (older entries are dropped automatically), can be filtered (backups, restores, problems) and
 cleared; clearing it never touches backups. A finished restore shows a notice on the Restore tab until
 the customer dismisses it, for 24 hours at most; the Activity log keeps the entry.
+
+The Storage tab shows each storage's **disk usage** the way hosting panels do: "5.00 GB used / 15.00 GB
+total (10.00 GB free)" with a bar, for Google Drive and OneDrive (their APIs report the account's space;
+refreshed on Test and after each backup). S3, Bunny and FTP have no fixed limit, so they show the space
+used by backups and the file count. **Speed test** uploads a random test file (`speedtest_bytes`) to the
+storage, downloads it back, checks the size and deletes it, then shows download and upload Mbps. It runs
+as the customer's own storage login, at most once every 10 minutes per storage, one test at a time per account.
 
 ### Restore tab (customers, from cPanel)
 The Restore tab lists the account's backups found in each storage **right now** (read live from the

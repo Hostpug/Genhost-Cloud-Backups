@@ -551,6 +551,19 @@ try {
     check('...and the home folder under cpmove-alice/homedir/', $has('cpmove-alice/homedir/public_html/index.php') && $has('cpmove-alice/homedir/public_html/small.zip') && $has('cpmove-alice/homedir/etc/example.com/passwd'), json_encode($members));
     check('left out: error_log, WordPress plugin backups, Softaculous backups', !$any('/error_log$/') && !$any('#wp-content/updraft#') && !$any('#softaculous_backups#'));
     check('left out: archive files over the size limit (small ones kept)', !$has('cpmove-alice/homedir/public_html/big.zip') && $has('cpmove-alice/homedir/public_html/small.zip'));
+    // --- storage speed test (Bunny): upload, download, delete; at most once per 10 minutes
+    $cfgS = json_decode((string) file_get_contents("$T/etc/config.json"), true);
+    $cfgS['speedtest_bytes'] = 1048576;
+    file_put_contents("$T/etc/config.json", json_encode($cfgS));
+    \Gryphon\Backup\Config::reset();
+    file_put_contents("$T/fake/bunny/" . rawurlencode('cpanel-backups/gryphon-speedtest-0badc0de.bin'), 'left over');
+    $sp = api('alice', 'dest_speedtest', ['id' => $bid]);
+    $bv = array_values(array_filter(api('alice', 'status')['destinations'], static fn ($d) => $d['id'] === $bid))[0] ?? [];
+    check('speed test: download and upload speed measured and shown', strpos($sp['message'], 'Speed test finished: download ') === 0 && preg_match('/^\d[\d,]*\.\d\d Mbps$/', $bv['speed']['down_text'] ?? '') && preg_match('/^\d[\d,]*\.\d\d Mbps$/', $bv['speed']['up_text'] ?? '') && ($bv['speed']['tested_text'] ?? '') !== '', json_encode([$sp, $bv['speed'] ?? null]));
+    check('speed test: the test file and an old leftover are removed from the storage', !preg_grep('/speedtest/', array_map('rawurldecode', array_map('basename', glob("$T/fake/bunny/*")))), json_encode(array_map('basename', glob("$T/fake/bunny/*"))));
+    check('speed test: nothing left in the staging folder', !glob("$T/staging/alice-speed-*"));
+    check('speed test: at most once per storage every 10 minutes', throws(fn () => api('alice', 'dest_speedtest', ['id' => $bid]), 'can run again'));
+    check('speed test: bob cannot test alice\'s storage', throws(fn () => api('bob', 'dest_speedtest', ['id' => $bid]), 'not found'));
     check('left out: video and music files, in any letter case (images kept)', !$any('#Intro\.MP4#') && !$any('#song\.mp3#') && $has('cpmove-alice/homedir/public_html/media/photo.jpg'));
     check('left out: framework log files (Laravel), the log folder itself kept', !$any('#laravel\.log#') && $has('cpmove-alice/homedir/public_html/app/storage/logs/.gitignore'));
     check('the customer\'s own rules still match letter case exactly', !in_array('--ignore-case', \Gryphon\Backup\Exclude::tarArgs(['*.bak']), true) && \Gryphon\Backup\Exclude::tarArgs(['*.mp4'], true)[0] === '--ignore-case');
@@ -1046,7 +1059,7 @@ try {
     $gl = api('alice', 'backups_list', ['dest_id' => $gid]);
     check('Drive backups listed with sizes', count($gl['files']) === 1 && $gl['files'][0]['size_text'] === '1.0 MB', json_encode($gl));
     $gv = array_values(array_filter(api('alice', 'status')['destinations'], static fn ($d) => $d['id'] === $gid))[0] ?? [];
-    check('Google Drive: used / total space refreshed after a backup, and the size of this account\'s backups', ($gv['quota']['percent'] ?? null) === 33 && ($gv['quota']['total_text'] ?? '') === Runner::human(16106127360) && ($gv['backups_count'] ?? 0) === 1 && ($gv['backups_size_text'] ?? '') === '1.0 MB', json_encode([$gv['quota'] ?? null, $gv['backups_size_text'] ?? null]));
+    check('Google Drive: used / total space refreshed after a backup, and the size of this account\'s backups', ($gv['quota']['percent'] ?? null) === 33 && ($gv['quota']['used_text'] ?? '') === '5.00 GB' && ($gv['quota']['total_text'] ?? '') === '15.00 GB' && ($gv['quota']['free_text'] ?? '') === '10.00 GB' && ($gv['backups_count'] ?? 0) === 1 && ($gv['backups_size_text'] ?? '') === '1.00 MB', json_encode([$gv['quota'] ?? null, $gv['backups_size_text'] ?? null]));
     $rs = api('alice', 'restore_start', ['dest_id' => $gid, 'file_id' => $gl['files'][0]['id'], 'mode' => 'download']);
     Restore::run('alice', $rs['id']);
     check('Drive backup downloaded into the home folder', is_file("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']) && in_array(filesize("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']), array_column(fakeState()['files'], 'size'), true) && filesize("$T/home/alice/gryphon-backup-restores/" . $gl['files'][0]['name']) >= 1048576 && in_array('g:download', fakeState()['events'], true), json_encode(Store::read('alice')['restore']));
@@ -1065,7 +1078,7 @@ try {
     $oid = $done['destination']['id'];
     $again = api('alice', 'dest_test', ['id' => $oid]);
     $ov = array_values(array_filter(api('alice', 'status')['destinations'], static fn ($d) => $d['id'] === $oid))[0] ?? [];
-    check('OneDrive: the account\'s used / total space is shown', ($ov['quota']['used_text'] ?? '') === Runner::human(214748364800) && ($ov['quota']['total_text'] ?? '') === Runner::human(1099511627776) && ($ov['quota']['percent'] ?? null) === 20, json_encode($ov['quota'] ?? null));
+    check('OneDrive: the account\'s used / total space is shown', ($ov['quota']['used_text'] ?? '') === '200.00 GB' && ($ov['quota']['total_text'] ?? '') === '1.00 TB' && ($ov['quota']['free_text'] ?? '') === '824.00 GB' && ($ov['quota']['percent'] ?? null) === 20, json_encode($ov['quota'] ?? null));
     check('OneDrive: testing again finds the existing folder (created only once)', !empty($again['ok']) && count(array_keys(fakeState()['events'], 'o:mkdir', true)) === 1, json_encode($again));
     check('new sign-in allowed while under the destination limit', !throws(fn () => api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'x', 'folder' => 'y'])));
     $ojob = api('alice', 'job_save', ['label' => 'To OneDrive', 'destination_id' => $oid, 'backup_type' => 'full', 'frequency' => 'monthly', 'monthday' => '15', 'hour' => '5', 'retention' => '1', 'notify' => 'never'])['job'];
