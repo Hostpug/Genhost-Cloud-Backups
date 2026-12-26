@@ -351,7 +351,7 @@
     function statusBadge() {
         if ((S.license && !S.license.active) || (!S.destinations.length && !S.jobs.length)) { return null; }
         var h = healthInfo();
-        var text = { ok: h.pill === 'Healthy' ? 'All backups healthy' : 'Backups scheduled', run: 'Backup in progress', bad: 'Action required', warn: h.pill, idle: 'No backup jobs' }[h.k];
+        var text = { ok: h.pill === 'Healthy' ? 'Backups up to date' : 'Backups scheduled', run: 'Backup in progress', bad: 'Attention required', warn: h.pill === 'Paused' ? 'Backups paused' : 'Completed with warnings', idle: 'No backup jobs' }[h.k];
         var b = el(h.act ? 'button' : 'span', { type: h.act ? 'button' : null, class: 'gcb-badge gcb-badge-' + h.k, role: h.act ? null : 'status', title: h.title + '. ' + h.text, onclick: h.act || null },
             el('span', { class: 'gcb-badge-dot', 'aria-hidden': 'true' }), text);
         return b;
@@ -418,6 +418,12 @@
         submitForm(form, ok, 'Starting\u2026', function (v) {
             return api('job_run', { id: v.job }).then(function (r) { dlg.close(); toast(r.message); load(); });
         });
+    }
+
+    /** Server messages are shown with a capital first letter. */
+    function cap(t) {
+        t = String(t || '');
+        return t.charAt(0).toUpperCase() + t.slice(1);
     }
 
     function chip(kind, text) {
@@ -589,7 +595,7 @@
                 return el('tr', {},
                     el('td', { class: 'gcb-nowrap' }, h.started_text, el('span', { class: 'gcb-sub', text: h.manual ? 'Started manually' : 'Scheduled' })),
                     el('td', {}, el('strong', { class: 'gcb-cell-title', text: h.label }),
-                        h.message ? el('span', { class: 'gcb-sub' + (problem ? ' gcb-sub-' + (h.status === 'failed' ? 'bad' : 'warn') : ''), text: h.message }) : null),
+                        h.message ? el('span', { class: 'gcb-sub' + (problem ? ' gcb-sub-' + (h.status === 'failed' ? 'bad' : 'warn') : ''), text: cap(h.message) }) : null),
                     el('td', { class: 'gcb-nowrap', text: h.dest_label || '\u2013' }),
                     el('td', { class: 'gcb-nowrap gcb-right', text: h.size_text || '\u2013' }),
                     el('td', {}, statusChip(h.status)));
@@ -643,7 +649,7 @@
                     el('td', {}, el('div', { class: 'gcb-cell-dest' }, el('span', { class: 'gcb-icobox gcb-icobox-xs' }, icon(d ? kindOf(d) : 'logo')), el('span', { text: j.destination_label }))),
                     el('td', {}, el('span', { text: j.schedule_text }), el('span', { class: 'gcb-sub', text: j.next_run_text ? 'Next: ' + j.next_run_text : 'Paused' })),
                     el('td', {}, state, j.last_run_text ? el('span', { class: 'gcb-sub', text: j.last_run_text }) : null,
-                        j.last_message && j.last_status && j.last_status !== 'success' ? el('span', { class: 'gcb-sub gcb-sub-' + (j.last_status === 'failed' ? 'bad' : 'warn'), text: j.last_message }) : null),
+                        j.last_message && j.last_status && j.last_status !== 'success' ? el('span', { class: 'gcb-sub gcb-sub-' + (j.last_status === 'failed' ? 'bad' : 'warn'), text: cap(j.last_message) }) : null),
                     el('td', { class: 'gcb-right' }, el('div', { class: 'gcb-row-actions' },
                         j.state === 'queued' ? btn('Cancel', '', function () { cancelQueued('backup', j.id, '\u201c' + j.label + '\u201d'); })
                             : iconBtn('Run now', 'play', '', function () { runJob(j); }, { disabled: !!j.state }),
@@ -656,8 +662,8 @@
 
     function destDetails(d) {
         var s = d.settings || {};
-        if (d.type === 's3') { return (s.endpoint || 'Amazon S3 (' + s.region + ')') + ' \u00b7 bucket ' + s.bucket + (s.prefix ? '/' + s.prefix : '') + ' \u00b7 key ' + (d.access_key_hint || ''); }
-        if (d.type === 'bunny') { return 'Zone ' + s.zone + ' \u00b7 ' + (d.region_text || s.host) + (s.folder ? ' \u00b7 folder ' + s.folder : ''); }
+        if (d.type === 's3') { return (s.endpoint || 'Amazon S3 (' + s.region + ')') + ' \u00b7 Bucket ' + s.bucket + (s.prefix ? '/' + s.prefix : '') + ' \u00b7 Key ' + (d.access_key_hint || ''); }
+        if (d.type === 'bunny') { return 'Zone ' + s.zone + ' \u00b7 ' + (d.region_text || s.host) + (s.folder ? ' \u00b7 Folder ' + s.folder : ''); }
         if (d.type === 'ftp') { return (PROTO_NAMES[s.protocol] || s.protocol).split(' (')[0] + ' \u00b7 ' + s.username + '@' + s.host + ':' + s.port + (s.dir ? (s.dir.charAt(0) === '/' ? '' : '/~/') + s.dir : ''); }
         return (d.account ? d.account + ' \u00b7 ' : '') + 'Folder \u201c' + (s.folder || '') + '\u201d';
     }
@@ -714,7 +720,7 @@
             el('span', { class: 'gcb-notice-ico' }, icon(kind === 'ok' ? 'check' : 'alert')),
             el('div', { class: 'gcb-notice-main' },
                 el('strong', { text: title + (r.finished_text ? ' \u00b7 ' + r.finished_text : '') }),
-                el('span', { text: r.message })),
+                el('span', { text: cap(r.message) })),
             dismiss);
     }
 
@@ -803,12 +809,12 @@
         var x = S.exclusions;
         if (!x) { return emptyState('Exclusions are not available', 'Your hosting provider has not enabled this feature.'); }
         var b = el('button', { type: 'submit', class: 'gcb-btn gcb-btn-primary', text: 'Save exclusions' });
-        var ta = el('textarea', { name: 'patterns', class: 'gcb-input gcb-textarea', rows: 8, spellcheck: 'false', placeholder: '/public_html/videos\n*.mp4\n/old-site' });
+        var ta = el('textarea', { name: 'patterns', class: 'gcb-input gcb-textarea', rows: 8, spellcheck: 'false', placeholder: '/public_html/old-site\n*.iso\nnode_modules' });
         ta.value = x.mine.join('\n');
         ta.addEventListener('input', function () { editing = true; });
         var form = el('form', { class: 'gcb-form gcb-form-flat', novalidate: true },
             field('One rule per line, up to ' + x.max, ta,
-                'Start with / for a path in your home folder, for example /public_html/videos. Without /, a rule matches anywhere, for example *.mp4 or node_modules. * and ? are wildcards. Databases are always backed up.'),
+                'Start with / for a path in your home folder, for example /public_html/videos. Without /, a rule matches anywhere, for example *.iso or node_modules. * and ? are wildcards. Databases are always backed up.'),
             el('div', { class: 'gcb-form-actions' }, b));
         submitForm(form, b, 'Saving\u2026', function (v) {
             return api('excludes_save', { patterns: v.patterns || '' }).then(function (r) { editing = false; toast(r.message); load(); });

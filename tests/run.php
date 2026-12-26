@@ -183,7 +183,9 @@ function fakeState(): array
 Crypto::generateKeyFile();
 // Until the end-to-end part activates a real license: a license that counts as active (checked just now).
 file_put_contents("$T/etc/license.json", json_encode(['key' => 'GB-UNIT', 'server_id' => str_repeat('a', 32), 'server_secret' => str_repeat('b', 64)]));
-file_put_contents("$T/data/license-status.json", json_encode(['sid' => str_repeat('a', 32), 'status' => 'Active', 'checked' => time(), 'verified' => time(), 'google_client_id' => 'gid', 'microsoft_client_id' => 'mid', 'redirect_uri' => "http://127.0.0.1:$portRelay/callback.php"]));
+// "Checked" in the future: the tests before the license section never ask the (test) license service,
+// however long the run takes (a real check would not know this made-up server and stop everything).
+file_put_contents("$T/data/license-status.json", json_encode(['sid' => str_repeat('a', 32), 'status' => 'Active', 'checked' => time() + 86400, 'verified' => time(), 'google_client_id' => 'gid', 'microsoft_client_id' => 'mid', 'redirect_uri' => "http://127.0.0.1:$portRelay/callback.php"]));
 
 echo "Unit tests\n";
 
@@ -512,6 +514,13 @@ try {
     file_put_contents("$H/public_html/small.zip", 'small');
     file_put_contents("$H/private-stuff/secret.txt", 'secret');
     file_put_contents("$H/admin-extra/y.txt", 'y');
+    @mkdir("$H/public_html/media", 0777, true);
+    @mkdir("$H/public_html/app/storage/logs", 0777, true);
+    file_put_contents("$H/public_html/media/Intro.MP4", 'video');
+    file_put_contents("$H/public_html/media/song.mp3", 'audio');
+    file_put_contents("$H/public_html/media/photo.jpg", 'image');
+    file_put_contents("$H/public_html/app/storage/logs/laravel.log", 'log');
+    file_put_contents("$H/public_html/app/storage/logs/.gitignore", '*');
     file_put_contents("$H/mail/example.com/bob/cur/1700000000.M1.host,S", str_repeat('m', 60000));
     file_put_contents("$H/mail/example.com/bob/.Sent/cur/1700000001.M2.host,S", 'sent mail');
     file_put_contents("$H/mail/example.com/bob/maildirsize", '0S');
@@ -542,6 +551,9 @@ try {
     check('...and the home folder under cpmove-alice/homedir/', $has('cpmove-alice/homedir/public_html/index.php') && $has('cpmove-alice/homedir/public_html/small.zip') && $has('cpmove-alice/homedir/etc/example.com/passwd'), json_encode($members));
     check('left out: error_log, WordPress plugin backups, Softaculous backups', !$any('/error_log$/') && !$any('#wp-content/updraft#') && !$any('#softaculous_backups#'));
     check('left out: archive files over the size limit (small ones kept)', !$has('cpmove-alice/homedir/public_html/big.zip') && $has('cpmove-alice/homedir/public_html/small.zip'));
+    check('left out: video and music files, in any letter case (images kept)', !$any('#Intro\.MP4#') && !$any('#song\.mp3#') && $has('cpmove-alice/homedir/public_html/media/photo.jpg'));
+    check('left out: framework log files (Laravel), the log folder itself kept', !$any('#laravel\.log#') && $has('cpmove-alice/homedir/public_html/app/storage/logs/.gitignore'));
+    check('the customer\'s own rules still match letter case exactly', !in_array('--ignore-case', \Gryphon\Backup\Exclude::tarArgs(['*.bak']), true) && \Gryphon\Backup\Exclude::tarArgs(['*.mp4'], true)[0] === '--ignore-case');
     check('left out: the customer\'s own and the admin\'s added exclusions', !$any('#private-stuff#') && !$any('#admin-extra#'));
     check('mailboxes over the limit: messages left out, folders and mail settings kept', !$any('#/cur/1700000000#') && !$any('#/cur/1700000001#') && $has('cpmove-alice/homedir/mail/example.com/bob/maildirsize') && $any('#mail/example\.com/bob/\.Sent/cur/?$#'), json_encode(array_values(preg_grep('#/mail/#', $members))));
     $ex = api('alice', 'status')['exclusions'];

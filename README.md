@@ -188,7 +188,10 @@ Other settings (defaults in `src/Config.php`): `brand` (name in notification e-m
   (`.cache`, `.npm`, `.composer/cache`, `lscache`, `wp-content/cache`...), `error_log` files, cPanel and
   Softaculous backups in the home folder (`/backup-*.tar.gz`, `/softaculous_backups`), WordPress backup
   plugin folders (UpdraftPlus, All-in-One WP Migration, Duplicator, BackWPup, BackupBuddy, WPvivid,
-  BackupGuard, ManageWP...) and Akeeba Backup for Joomla. To add rules and keep the standard list, use
+  BackupGuard, ManageWP...) and Akeeba Backup for Joomla, framework and CMS log files (Laravel
+  `storage/logs/*.log`, CakePHP `logs/*.log` and `tmp/logs/*.log`, Symfony/Magento `var/log/*.log`,
+  CodeIgniter, Yii, Joomla, OpenCart, PrestaShop; the folders stay), and video and music files (`*.mp4`,
+  `*.mkv`, `*.mov`, `*.mp3`, `*.wav`, `*.flac`... in any letter case). To add rules and keep the standard list, use
   `"exclude_add": ["/some/path", "*.iso"]`; to replace the list, set `"exclude"`.
 - **Archive files** (.zip .rar .7z .tar .gz .tgz .bz2 .xz .zst .wpress .jpa .daf .sql) larger than
   `archive_skip_bytes`, anywhere in the home folder (smaller ones are often real site files and are kept).

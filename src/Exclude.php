@@ -31,6 +31,19 @@ final class Exclude
         'wp-content/uploads/wp-clone', 'wp-content/managewp/backups', 'wp-content/uploads/ithemes-security/backups',
         // Joomla (Akeeba Backup)
         'administrator/components/com_akeeba/backup',
+        // log files of common frameworks and CMSs (the folders stay, only the logs are left out)
+        'php_errorlog', 'php_error.log',
+        'storage/logs/*.log',            // Laravel
+        'logs/*.log', 'tmp/logs/*.log',  // CakePHP (3+ and 2), PrestaShop and others
+        'var/log/*.log', 'var/report',   // Symfony, Magento (logs and error reports)
+        'writable/logs/*.log', 'application/logs/log-*.php', // CodeIgniter 4 and 3
+        'runtime/logs',                  // Yii
+        'administrator/logs/*.php',      // Joomla
+        'system/storage/logs/*.log',     // OpenCart
+        // video files
+        '*.mp4', '*.m4v', '*.mkv', '*.avi', '*.mov', '*.wmv', '*.flv', '*.webm', '*.mpg', '*.mpeg', '*.3gp', '*.vob', '*.ogv', '*.m2ts', '*.mts',
+        // music and other audio files
+        '*.mp3', '*.wav', '*.flac', '*.aac', '*.m4a', '*.ogg', '*.oga', '*.wma', '*.aif', '*.aiff', '*.opus', '*.amr', '*.mka',
     ];
     /** Archive types skipped when larger than archive_skip_bytes (at any place). */
     public const ARCHIVE_TYPES = ['zip', 'rar', '7z', 'tar', 'gz', 'tgz', 'bz2', 'xz', 'zst', 'wpress', 'jpa', 'daf', 'sql'];
@@ -102,9 +115,15 @@ final class Exclude
         return $out;
     }
 
-    /** @return list<string> tar arguments for a list of patterns */
-    public static function tarArgs(array $patterns): array
+    /**
+     * @return list<string> tar arguments for a list of patterns. With $anyCase (the host's list) the rules
+     * also match other letter cases (*.mp4 leaves out Intro.MP4); tar applies this only to these rules.
+     */
+    public static function tarArgs(array $patterns, bool $anyCase = false): array
     {
+        if ($anyCase && $patterns) {
+            return array_merge(['--ignore-case'], self::tarArgs($patterns), ['--no-ignore-case']);
+        }
         $anchored = $loose = [];
         foreach ($patterns as $p) {
             if ($p[0] === '/') {
@@ -176,7 +195,7 @@ final class Exclude
         if ($big > 0) {
             $notes[] = "$big archive file" . ($big === 1 ? '' : 's') . ' larger than ' . Runner::human(Config::int('archive_skip_bytes')) . ' (.zip, .tar.gz, .sql and similar) left out';
         }
-        $args = array_merge($args, self::tarArgs(self::adminPatterns()), self::tarArgs(self::customerPatterns($doc)));
+        $args = array_merge($args, self::tarArgs(self::adminPatterns(), true), self::tarArgs(self::customerPatterns($doc)));
         $limit = Config::int('mail_skip_bytes');
         $mail = self::mailBytes($user);
         $skip = $limit > 0 && $mail > $limit;
