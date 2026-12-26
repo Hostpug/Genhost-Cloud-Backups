@@ -788,6 +788,30 @@ try {
     check('restore staging cleaned up', count(glob("$T/staging/*")) === 0);
     check('restore shown in activity', strpos((string) (Store::read('alice')['history'][0]['label'] ?? ''), 'Restore: ' . $fullName) === 0);
     check('status shows the last restore', (api('alice', 'status')['restore']['name'] ?? '') === $fullName);
+    $hv = api('alice', 'status')['history'][0] ?? [];
+    check('activity log: a restore is marked as a restore and names its storage', ($hv['kind'] ?? '') === 'restore' && ($hv['dest_label'] ?? '') !== '', json_encode($hv));
+
+    // --- the finished-restore notice can be dismissed, and goes away by itself after 24 hours
+    $keepRestore = Store::read('alice')['restore'];
+    api('alice', 'restore_dismiss');
+    check('a dismissed restore notice is no longer shown', api('alice', 'status')['restore'] === null);
+    Store::update('alice', static function (array &$doc) use ($keepRestore): void { $doc['restore'] = $keepRestore; $doc['restore']['finished'] = time() - 25 * 3600; });
+    check('a restore notice older than 24 hours is no longer shown', api('alice', 'status')['restore'] === null);
+    Store::update('alice', static function (array &$doc) use ($keepRestore): void { $doc['restore'] = $keepRestore; });
+    check('a recent restore notice is still shown', (api('alice', 'status')['restore']['name'] ?? '') === $fullName);
+
+    // --- the activity log shows 30 days, and can be cleared without touching backups
+    $keepHistory = Store::read('alice')['history'];
+    Store::update('alice', static function (array &$doc): void {
+        $doc['history'][] = ['job_id' => '', 'label' => 'ancient entry', 'started' => time() - 31 * 86400, 'finished' => time() - 31 * 86400, 'status' => 'success', 'message' => '', 'size' => 0];
+    });
+    $labels = array_column(api('alice', 'status')['history'], 'label');
+    check('activity log: entries older than 30 days are not shown', !in_array('ancient entry', $labels, true) && count($labels) > 0);
+    $catalogBefore = json_encode(Store::read('alice')['catalog'] ?? []);
+    $clr = api('alice', 'history_clear');
+    check('activity log can be cleared', api('alice', 'status')['history'] === [] && Store::read('alice')['history'] === [] && strpos($clr['message'], 'not changed') !== false);
+    check('clearing the activity log leaves backups and jobs alone', json_encode(Store::read('alice')['catalog'] ?? []) === $catalogBefore && count(Store::read('alice')['jobs']) > 0);
+    Store::update('alice', static function (array &$doc) use ($keepHistory): void { $doc['history'] = $keepHistory; });
 
     // --- a storage that sends more than it listed is cut off (it could fill the server's disk)
     $capDest = \Gryphon\Backup\Factory::build('alice', Store::read('alice')['destinations'][$s3id2]);

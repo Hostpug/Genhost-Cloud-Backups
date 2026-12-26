@@ -14,7 +14,10 @@ use Gryphon\Backup\Dest\S3;
  */
 final class Api
 {
-    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel', 'excludes_save', 'sftp_keygen'];
+    /** Activity log entries older than this are not shown (and are dropped as new ones come in). */
+    private const HISTORY_DAYS = 30;
+
+    public const ACTIONS = ['status', 'dest_save', 'dest_test', 'dest_delete', 'oauth_start', 'oauth_poll', 'job_save', 'job_delete', 'job_run', 'backups_list', 'restore_start', 'backup_mark', 'queue_cancel', 'excludes_save', 'sftp_keygen', 'history_clear', 'restore_dismiss'];
 
     public static function handle(string $user, string $action, array $p): array
     {
@@ -61,6 +64,10 @@ final class Api
                 return self::excludesSave($user, $p);
             case 'sftp_keygen':
                 return self::sftpKeygen($user);
+            case 'history_clear':
+                return self::historyClear($user);
+            case 'restore_dismiss':
+                return self::restoreDismiss($user);
         }
         throw new UserError('Unknown action.');
     }
@@ -79,8 +86,19 @@ final class Api
             $jobs[] = self::jobView($user, $j, $doc);
         }
         $history = [];
-        foreach (array_slice($doc['history'], 0, 30) as $h) {
-            $history[] = $h + ['started_text' => self::when((int) ($h['started'] ?? 0)), 'size_text' => !empty($h['size']) ? Runner::human((int) $h['size']) : ''];
+        $since = time() - self::HISTORY_DAYS * 86400;
+        foreach ($doc['history'] as $h) {
+            if ((int) ($h['started'] ?? 0) < $since || count($history) >= 50) {
+                continue;
+            }
+            $destId = (string) ($h['dest_id'] ?? ($doc['jobs'][$h['job_id'] ?? '']['destination_id'] ?? ''));
+            $jobDest = (string) ($doc['destinations'][$destId]['label'] ?? '');
+            $history[] = $h + [
+                'kind' => !empty($h['restore']) ? 'restore' : 'backup',
+                'dest_label' => $jobDest,
+                'started_text' => self::when((int) ($h['started'] ?? 0)),
+                'size_text' => !empty($h['size']) ? Runner::human((int) $h['size']) : '',
+            ];
         }
         $lic = License::status();
         return [
@@ -122,6 +140,10 @@ final class Api
         $running = Restore::isRunning($user);
         $pos = $running ? null : Queue::position($user, 'restore', (string) ($r['id'] ?? ''));
         $state = $running || ($pos['running'] ?? false) ? 'running' : ($pos !== null ? 'queued' : '');
+        // A finished restore is shown until it is dismissed, for 24 hours at most (the Activity log keeps it).
+        if ($state === '' && (!empty($r['dismissed']) || (int) ($r['finished'] ?? 0) < time() - 86400) && ($r['state'] ?? '') === '') {
+            return null;
+        }
         $status = (string) ($r['status'] ?? '');
         $message = (string) ($r['message'] ?? '');
         if ($state === '' && ($r['state'] ?? '') !== '') {
@@ -140,6 +162,24 @@ final class Api
             'message' => $message,
             'finished_text' => self::when((int) ($r['finished'] ?? 0)),
         ];
+    }
+
+    private static function historyClear(string $user): array
+    {
+        Store::update($user, static function (array &$doc): void {
+            $doc['history'] = [];
+        });
+        return ['message' => 'The activity log was cleared. Your backups were not changed.'];
+    }
+
+    private static function restoreDismiss(string $user): array
+    {
+        Store::update($user, static function (array &$doc): void {
+            if (is_array($doc['restore']) && ($doc['restore']['state'] ?? '') === '') {
+                $doc['restore']['dismissed'] = true;
+            }
+        });
+        return ['message' => ''];
     }
 
     private static function when(int $ts): string

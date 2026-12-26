@@ -220,6 +220,13 @@ Uploaded file names:
 
 Retention deletes only the files this job uploaded (they are recorded per job), so backups the customer put in the same folder by hand are never deleted.
 
+### The cPanel page
+A sidebar with six sections: **Overview** (health, last and next backup, recent activity), **Backup
+jobs**, **Storage**, **Restore**, **Activity log** and **Exclusions**. The Activity log shows the last 30
+days (older entries are dropped automatically), can be filtered (backups, restores, problems) and
+cleared; clearing it never touches backups. A finished restore shows a notice on the Restore tab until
+the customer dismisses it, for 24 hours at most; the Activity log keeps the entry.
+
 ### Restore tab (customers, from cPanel)
 The Restore tab lists the account's backups found in each storage **right now** (read live from the
 storage; only files named like this account's backups). A backup deleted in the storage disappears from

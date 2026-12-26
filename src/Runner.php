@@ -249,7 +249,7 @@ final class Runner
                     $doc['jobs'][$jobId]['last_message'] = $entry['message'];
                 }
                 array_unshift($doc['history'], $entry);
-                $doc['history'] = array_slice($doc['history'], 0, self::HISTORY_MAX);
+                $doc['history'] = array_slice(array_values(array_filter($doc['history'], static fn ($h): bool => (int) ($h['started'] ?? 0) >= time() - 30 * 86400)), 0, self::HISTORY_MAX);
             });
             Log::info("job $user/$jobId $status: $message");
             $notify = (string) ($job['notify'] ?? 'failure');

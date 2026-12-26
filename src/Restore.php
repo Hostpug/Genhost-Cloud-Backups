@@ -153,7 +153,7 @@ final class Restore
 
         if ($task !== null) {
             $label = ($task['mode'] === 'download' ? 'Copy to home folder: ' : 'Restore: ') . $task['name'];
-            $entry = ['job_id' => '', 'label' => $label, 'started' => $start, 'finished' => time(), 'status' => $status, 'message' => $message, 'size' => 0, 'manual' => true, 'restore' => true];
+            $entry = ['job_id' => '', 'label' => $label, 'started' => $start, 'finished' => time(), 'status' => $status, 'message' => $message, 'size' => 0, 'manual' => true, 'restore' => true, 'dest_id' => (string) ($task['dest_id'] ?? '')];
             Store::update($user, static function (array &$doc) use ($id, $entry): void {
                 if (is_array($doc['restore']) && ($doc['restore']['id'] ?? '') === $id) {
                     $doc['restore']['state'] = '';
@@ -162,7 +162,7 @@ final class Restore
                     $doc['restore']['message'] = $entry['message'];
                 }
                 array_unshift($doc['history'], $entry);
-                $doc['history'] = array_slice($doc['history'], 0, 50);
+                $doc['history'] = array_slice(array_values(array_filter($doc['history'], static fn ($h): bool => (int) ($h['started'] ?? 0) >= time() - 30 * 86400)), 0, 50);
             });
             Log::info("restore $user/$id $status: $message");
             Mailer::notify($user, $label, $status, $message);
