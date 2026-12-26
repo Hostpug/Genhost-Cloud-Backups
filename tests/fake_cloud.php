@@ -392,7 +392,19 @@ if (strncmp($path, '/ms/', 4) === 0) {
         out(200, ['id' => 'approot']);
     }
     if ($path === '/ms/me/drive/special/approot/children' && $method === 'POST') {
-        out(201, ['id' => 'folder']);
+        // Real OneDrive (some accounts) refuses to create folders through the special path.
+        out(400, ['error' => ['code' => 'invalidRequest', 'message' => 'Invalid request']]);
+    }
+    if (preg_match('#^/ms/me/drive/special/approot:/([^/]+):$#', $path, $m) && $method === 'GET') {
+        $folder = rawurldecode($m[1]);
+        $known = state(function (&$s) use ($folder) { return !empty($s['od_folders'][$folder]); });
+        $known ? out(200, ['id' => 'f' . substr(md5($folder), 0, 8), 'name' => $folder, 'folder' => ['childCount' => 0]]) : out(404, ['error' => ['code' => 'itemNotFound', 'message' => 'Item does not exist']]);
+    }
+    if ($path === '/ms/me/drive/items/approot/children' && $method === 'POST') {
+        $in = json_decode((string) file_get_contents('php://input'), true);
+        $folder = (string) ($in['name'] ?? '');
+        $was = state(function (&$s) use ($folder) { $was = !empty($s['od_folders'][$folder]); $s['od_folders'][$folder] = true; $s['events'][] = 'o:mkdir'; return $was; });
+        $was ? out(409, ['error' => ['code' => 'nameAlreadyExists', 'message' => 'Name already exists']]) : out(201, ['id' => 'f' . substr(md5($folder), 0, 8), 'name' => $folder, 'folder' => ['childCount' => 0]]);
     }
     if (preg_match('#^/ms/me/drive/special/approot:/([^/]+)/([^/]+):/createUploadSession$#', $path, $m) && $method === 'POST') {
         $sid = bin2hex(random_bytes(6));

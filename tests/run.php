@@ -1059,7 +1059,10 @@ try {
     Net::http('GET', "http://127.0.0.1:$portRelay/callback.php?state=" . urlencode($start['state']) . '&code=good-code');
     $done = api('alice', 'oauth_poll', ['state' => $start['state']]);
     check('OneDrive connected', $done['status'] === 'done', json_encode($done));
+    check('OneDrive: the backup folder is created under the app folder (no "Invalid request")', strpos($done['message'], 'Connected to OneDrive') === 0 && strpos($done['message'], 'failed') === false && $done['ok'] === true, $done['message']);
     $oid = $done['destination']['id'];
+    $again = api('alice', 'dest_test', ['id' => $oid]);
+    check('OneDrive: testing again finds the existing folder (created only once)', !empty($again['ok']) && count(array_keys(fakeState()['events'], 'o:mkdir', true)) === 1, json_encode($again));
     check('new sign-in allowed while under the destination limit', !throws(fn () => api('alice', 'oauth_start', ['provider' => 'gdrive', 'label' => 'x', 'folder' => 'y'])));
     $ojob = api('alice', 'job_save', ['label' => 'To OneDrive', 'destination_id' => $oid, 'backup_type' => 'full', 'frequency' => 'monthly', 'monthday' => '15', 'hour' => '5', 'retention' => '1', 'notify' => 'never'])['job'];
     putenv('FAKE_PKG_SIZE=' . (3 * 1048576));

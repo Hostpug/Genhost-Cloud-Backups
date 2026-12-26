@@ -32,18 +32,31 @@ final class OneDrive extends OAuthDrive
     public function test(): string
     {
         $r = $this->api('GET', Endpoints::url('ms_graph') . '/me/drive/special/approot?$select=id');
-        if ($r['status'] !== 200) {
+        $root = (string) ($r['json']['id'] ?? '');
+        if ($r['status'] !== 200 || !preg_match('/^[A-Za-z0-9!._-]{1,200}$/D', $root)) {
             $this->fail($r, 'Opening the app folder');
         }
-        $r = $this->api('POST', Endpoints::url('ms_graph') . '/me/drive/special/approot/children', [
-            'name' => (string) ($this->settings['folder'] ?? 'Gryphon Backup'),
-            'folder' => new \stdClass(),
-            '@microsoft.graph.conflictBehavior' => 'fail',
-        ]);
-        if (!in_array($r['status'], [200, 201, 409], true)) {
-            $this->fail($r, 'Creating the backup folder');
+        $name = (string) ($this->settings['folder'] ?? 'Gryphon Backup');
+        // Look for the folder first; create it only when it is missing. Folders are created under the app
+        // folder's own id: some OneDrive accounts refuse to create them through the special/approot path.
+        $r = $this->api('GET', $this->folderPath() . '?$select=id,folder');
+        if ($r['status'] === 200) {
+            if (!isset($r['json']['folder'])) {
+                throw new UserError('"' . $name . '" in the OneDrive app folder is a file, not a folder. Rename or remove it, or choose another folder name.');
+            }
+        } elseif ($r['status'] === 404) {
+            $r = $this->api('POST', Endpoints::url('ms_graph') . '/me/drive/items/' . rawurlencode($root) . '/children', [
+                'name' => $name,
+                'folder' => new \stdClass(),
+                '@microsoft.graph.conflictBehavior' => 'fail',
+            ]);
+            if (!in_array($r['status'], [200, 201, 409], true)) {
+                $this->fail($r, 'Creating the backup folder');
+            }
+        } else {
+            $this->fail($r, 'Checking the backup folder');
         }
-        return 'Connected to OneDrive. Backups go to Apps > (this app) > "' . ($this->settings['folder'] ?? 'Gryphon Backup') . '".';
+        return 'Connected to OneDrive. Backups go to Apps > (this app) > "' . $name . '".';
     }
 
     public function upload(string $localPath, string $remoteName): void

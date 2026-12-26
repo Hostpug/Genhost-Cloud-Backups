@@ -107,11 +107,23 @@
         });
     }
 
+    /** Notifications at the top right, newest on top; errors stay longer and every one can be closed. */
     function toast(msg, kind) {
-        var t = el('div', { class: 'gcb-toast gcb-toast-' + (kind || 'ok'), role: 'status', text: msg });
-        document.body.appendChild(t);
-        setTimeout(function () { t.classList.add('gcb-toast-out'); }, kind === 'error' ? 9000 : 5000);
-        setTimeout(function () { t.remove(); }, kind === 'error' ? 9600 : 5600);
+        var bad = kind === 'error';
+        var host = document.querySelector('.gcb-toasts');
+        if (!host) { host = el('div', { class: 'gcb-toasts' }); document.body.appendChild(host); }
+        var t;
+        function close() {
+            if (!t.isConnected) { return; }
+            t.classList.add('gcb-toast-out');
+            setTimeout(function () { t.remove(); }, 300);
+        }
+        t = el('div', { class: 'gcb-toast gcb-toast-' + (bad ? 'error' : 'ok'), role: bad ? 'alert' : 'status' },
+            el('span', { class: 'gcb-toast-ico' }, icon(bad ? 'alert' : 'check')),
+            el('div', { class: 'gcb-toast-main' }, el('strong', { text: bad ? 'Error' : 'Success' }), el('span', { text: cap(msg) })),
+            el('button', { type: 'button', class: 'gcb-toast-x', 'aria-label': 'Close', onclick: close, text: '\u00d7' }));
+        host.insertBefore(t, host.firstChild);
+        setTimeout(close, bad ? 12000 : 6000);
     }
 
     function modal(title, content, onClose) {
@@ -926,7 +938,7 @@
     }
 
     function afterConnect(r) {
-        toast(r.message || 'Connected.');
+        toast(r.message || 'Connected.', r.ok === false ? 'error' : 'ok');
         return load().then(function () {
             if (!S.jobs.length && r.destination) { jobForm(null, r.destination.id); }
         });
@@ -962,7 +974,7 @@
                             if (p.status === 'done') {
                                 stop = true;
                                 dlg.close();
-                                if (existing) { toast(p.message || (name + ' reconnected.')); load(); }
+                                if (existing) { toast(p.message || (name + ' reconnected.'), p.ok === false ? 'error' : 'ok'); load(); }
                                 else { afterConnect(p); }
                                 resolve();
                             } else { setTimeout(poll, 3000); }

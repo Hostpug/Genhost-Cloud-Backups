@@ -590,13 +590,15 @@ final class Api
             $doc['destinations'][$id]['updated'] = time();
             return $doc['destinations'][$id];
         });
+        $ok = true;
         try {
             $message = Factory::build($user, $record)->test();
         } catch (UserError $e) {
+            $ok = false;
             $message = 'Connected, but the first check failed: ' . $e->getMessage();
         }
         $record = Store::read($user)['destinations'][$record['id']] ?? $record;
-        return ['status' => 'done', 'destination' => self::destView($user, $record), 'message' => $message . self::scanNote($user, (string) $record['id'])];
+        return ['status' => 'done', 'ok' => $ok, 'destination' => self::destView($user, $record), 'message' => $message . self::scanNote($user, (string) $record['id'])];
     }
 
     // ---------------------------------------------------------------- jobs
