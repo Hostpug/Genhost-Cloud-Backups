@@ -10,8 +10,8 @@
  * below to the product's Licensing Secret Key (the same value as whmcs_secret in the service's config.php).
  * Do not commit the file with the secret filled in.
  *
- * If a call fails (the service is down), WHMCS carries on and the Activity Log says so; the hourly check
- * picks the change up anyway.
+ * Every call leaves a line starting with "Gryphon Backup:" in the Activity Log (also when it fails: WHMCS
+ * carries on, and the hourly check picks the change up anyway).
  */
 
 if (!defined('WHMCS')) {
@@ -69,7 +69,12 @@ function gryphon_license_notify(int $serviceId, string $event): void
         curl_close($ch);
         if ($resp === false || $code !== 200) {
             logActivity('Gryphon Backup: could not notify the license service about service #' . $serviceId . ' (' . $event . '): ' . ($resp === false ? $err : 'HTTP ' . $code) . '. The hourly check will pick it up.');
+            return;
         }
+        $j = json_decode((string) $resp, true);
+        $status = is_array($j) ? (string) preg_replace('/[^A-Za-z]/', '', (string) ($j['status'] ?? '')) : '';
+        logActivity('Gryphon Backup: license service notified about service #' . $serviceId . ' (' . $event . ')'
+            . (is_array($j) && empty($j['known']) ? ': the license is not activated on any server.' : ': license status is now ' . ($status !== '' ? $status : 'unknown') . '. Servers follow within 5 minutes.'));
     } catch (\Throwable $e) {
         logActivity('Gryphon Backup: license notify for service #' . $serviceId . ' failed: ' . $e->getMessage());
     }
