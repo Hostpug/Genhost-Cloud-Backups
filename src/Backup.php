@@ -244,6 +244,7 @@ final class Backup
                     $len = (int) octdec(trim($field, "\0 "));
                 }
                 if ($len < 0 || $pos + 512 + $len > $size) {
+                    Log::error("pkgacct archive: entry at byte $pos (type " . bin2hex($type) . ", size $len) runs past the end ($size bytes)");
                     break;
                 }
                 if ($type === 'L') {
@@ -257,10 +258,17 @@ final class Backup
                     $long = null;
                 }
                 $pos += 512 + (int) (ceil($len / 512) * 512);
+                if ($pos >= $size && $first !== null) {
+                    // Some cPanel versions end the archive right after the last entry, without the
+                    // two empty end blocks (or with less than a full one). Every entry is complete,
+                    // so the archive ends here.
+                    return [min($pos, $size), (string) $first];
+                }
             }
         } finally {
             fclose($fh);
         }
+        Log::error("pkgacct archive could not be read to its end: stopped at byte $pos of $size");
         throw new UserError('The account backup made by cPanel is incomplete. Please contact support.');
     }
 

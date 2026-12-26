@@ -184,6 +184,18 @@ check('SQL split: an oversized statement is refused', throws(function () {
     \Gryphon\Backup\SqlImport::split($fh, static function (): void {}, 1000);
 }, 'larger than'));
 
+// --- cPanel's own archive: its end is found with or without the two empty end blocks
+@mkdir("$T/tarend/cpmove-x", 0777, true);
+file_put_contents("$T/tarend/cpmove-x/shell", "/bin/bash\n");
+file_put_contents("$T/tarend/cpmove-x/packaged_in_version", "11.138.0.46");
+\Gryphon\Backup\Sys::run(array_merge(\Gryphon\Backup\Sys::cmd('tar'), ['-cf', "$T/tarend/std.tar", '-C', "$T/tarend", 'cpmove-x']));
+[$stdEnd, $stdFirst] = \Gryphon\Backup\Backup::tarEnd("$T/tarend/std.tar");
+check('tar end: a standard archive ends at its first empty block', $stdEnd > 0 && $stdEnd < filesize("$T/tarend/std.tar") && strpos($stdFirst, 'cpmove-x') === 0, "$stdEnd $stdFirst");
+file_put_contents("$T/tarend/noend.tar", substr((string) file_get_contents("$T/tarend/std.tar"), 0, $stdEnd));
+check('tar end: an archive without end blocks (as some cPanel versions write) is accepted', \Gryphon\Backup\Backup::tarEnd("$T/tarend/noend.tar")[0] === $stdEnd);
+file_put_contents("$T/tarend/cut.tar", substr((string) file_get_contents("$T/tarend/std.tar"), 0, $stdEnd - 700));
+check('tar end: an archive cut off inside an entry is still refused', throws(fn () => \Gryphon\Backup\Backup::tarEnd("$T/tarend/cut.tar"), 'incomplete'));
+
 // --- Crypto
 $c = Crypto::encrypt('p@ss w0rd', 'gcb|alice|aaaa|password');
 check('crypto round trip', Crypto::decrypt($c, 'gcb|alice|aaaa|password') === 'p@ss w0rd');
